@@ -28,6 +28,3 @@ Production n8n workflows I built as an Automation & CDP Implementation Specialis
 3. Replace placeholders such as `YOUR_GOOGLE_FILE_ID`, `YOUR_N8N_ID`, `C_CHANNEL_ID` and `U_USER_ID` with your own values.
 4. Some workflows call sub-workflows that are not part of this repo (noted in each folder). Remove or replace those nodes.
 
-## About me
-
-Thanusri K S, Automation & Integration Engineer based in Chennai, India.
