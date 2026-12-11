@@ -1,0 +1,423 @@
+{
+  "name": "CRM — Weekly Stale Leads and Contacts",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "sched",
+      "name": "Schedule Monday AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const now=new Date();const ist=new Date(now.getTime()+5.5*3600*1000);const cut=new Date(ist.getTime()-7*24*3600*1000);const p=n=>String(n).padStart(2,'0');const fmt=d=>`${d.getUTCFullYear()}-${p(d.getUTCMonth()+1)}-${p(d.getUTCDate())}`;const cutoff=`${fmt(cut)}T${p(cut.getUTCHours())}:${p(cut.getUTCMinutes())}:${p(cut.getUTCSeconds())}+05:30`;const dateStr=fmt(ist);return [{json:{cutoff,dateStr,title:`Stale Leads & Contacts — ${dateStr}`,folderId:'YOUR_GOOGLE_FILE_ID'}}];"
+      },
+      "id": "prep",
+      "name": "Prep",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.googleapis.com/drive/v3/files",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "supportsAllDrives",
+              "value": "true"
+            },
+            {
+              "name": "fields",
+              "value": "id"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $json.title, mimeType: 'application/vnd.google-apps.spreadsheet', parents: [$json.folderId] }) }}",
+        "options": {}
+      },
+      "id": "create",
+      "name": "Create Sheet",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $json.id }}:batchUpdate",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ requests: [ { updateSheetProperties: { properties: { sheetId: 0, title: 'Leads' }, fields: 'title' } }, { addSheet: { properties: { title: 'Contacts' } } } ] }) }}",
+        "options": {}
+      },
+      "id": "tabs",
+      "name": "Setup Tabs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        672,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://www.zohoapis.in/crm/v2/Leads",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "zohoOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "fields",
+              "value": "id,Last_Name,Lead_Status,Last_Activity_Time,Owner"
+            },
+            {
+              "name": "per_page",
+              "value": "200"
+            },
+            {
+              "name": "sort_by",
+              "value": "Modified_Time"
+            },
+            {
+              "name": "sort_order",
+              "value": "asc"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "qleads",
+      "name": "Query Leads",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const cutoff=new Date($('Prep').first().json.cutoff);const resp=$json||{};let rows=Array.isArray(resp.data)?resp.data:[];rows=rows.filter(r=>r.Last_Activity_Time&&new Date(r.Last_Activity_Time)<cutoff&&!String(r.Last_Name||'').includes('(Sample)'));const header=['Company','Status','Last Activity','Owner','Lead ID'];const body=rows.map(r=>[r.Last_Name||'',r.Lead_Status||'',r.Last_Activity_Time||'',(r.Owner&&r.Owner.name)?r.Owner.name:'',r.id||'']);return [{json:{values:[header,...body],count:body.length}}];"
+      },
+      "id": "bleads",
+      "name": "Build Leads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1104,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Create Sheet').first().json.id }}/values/Leads!A1",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "valueInputOption",
+              "value": "RAW"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: $json.values }) }}",
+        "options": {}
+      },
+      "id": "wleads",
+      "name": "Write Leads",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1328,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://www.zohoapis.in/crm/v2/Contacts",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "zohoOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "fields",
+              "value": "id,Last_Name,Company_name,Email,Last_Activity_Time,Owner"
+            },
+            {
+              "name": "per_page",
+              "value": "200"
+            },
+            {
+              "name": "sort_by",
+              "value": "Modified_Time"
+            },
+            {
+              "name": "sort_order",
+              "value": "asc"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "qcont",
+      "name": "Query Contacts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1552,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const cutoff=new Date($('Prep').first().json.cutoff);const resp=$json||{};let rows=Array.isArray(resp.data)?resp.data:[];rows=rows.filter(r=>r.Last_Activity_Time&&new Date(r.Last_Activity_Time)<cutoff&&!String(r.Last_Name||'').includes('(Sample)'));const header=['Name','Company','Email','Last Activity','Owner','Contact ID'];const body=rows.map(r=>[r.Last_Name||'',(r.Company_name&&r.Company_name.name)?r.Company_name.name:'',r.Email||'',r.Last_Activity_Time||'',(r.Owner&&r.Owner.name)?r.Owner.name:'',r.id||'']);return [{json:{values:[header,...body],count:body.length}}];"
+      },
+      "id": "bcont",
+      "name": "Build Contacts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://sheets.googleapis.com/v4/spreadsheets/{{ $('Create Sheet').first().json.id }}/values/Contacts!A1",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleSheetsOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "valueInputOption",
+              "value": "RAW"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ values: $json.values }) }}",
+        "options": {}
+      },
+      "id": "wcont",
+      "name": "Write Contacts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1984,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: 'C_CHANNEL_ID', text: $json.text, blocks: $json.blocks }) }}",
+        "options": {}
+      },
+      "id": "slack",
+      "name": "Slack Notify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2208,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Turns typed bullet lines into real Slack list blocks (rule 11). The plain text stays as the notification fallback.\nconst RT_RE = /<@([A-Z0-9]+)>|<#([A-Z0-9]+)(?:\\|[^>]*)?>|<!(here|channel|everyone)>|<((?:https?|mailto):[^|>]+)\\|([^>]+)>|<((?:https?|mailto):[^>]+)>|(?<![A-Za-z0-9])\\*([^*\\n]+)\\*(?![A-Za-z0-9])|(?<![A-Za-z0-9])_([^_\\n<>]+)_(?![A-Za-z0-9])|\\x60([^\\x60\\n]+)\\x60|(?<![A-Za-z0-9]):([a-z][a-z0-9_+\\-]*):/g;\nconst rtDec = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');\nfunction rtInline(s, st) {\n  const out = []; let last = 0, m;\n  const re = new RegExp(RT_RE.source, 'g');\n  const txt = t => { if (t) out.push(st ? { type: 'text', text: rtDec(t), style: Object.assign({}, st) } : { type: 'text', text: rtDec(t) }); };\n  while ((m = re.exec(s))) {\n    txt(s.slice(last, m.index)); last = re.lastIndex;\n    if (m[1]) out.push({ type: 'user', user_id: m[1] });\n    else if (m[2]) out.push({ type: 'channel', channel_id: m[2] });\n    else if (m[3]) out.push({ type: 'broadcast', range: m[3] });\n    else if (m[4]) {\n      const b = /^\\*[^*]+\\*$/.test(m[5]);\n      const L = { type: 'link', url: m[4], text: rtDec(b ? m[5].slice(1, -1) : m[5]) };\n      const s2 = Object.assign({}, st || {}, b ? { bold: true } : {});\n      if (Object.keys(s2).length) L.style = s2;\n      out.push(L);\n    }\n    else if (m[6]) out.push({ type: 'link', url: m[6] });\n    else if (m[7]) out.push(...rtInline(m[7], Object.assign({}, st || {}, { bold: true })));\n    else if (m[8]) out.push(...rtInline(m[8], Object.assign({}, st || {}, { italic: true })));\n    else if (m[9]) out.push({ type: 'text', text: rtDec(m[9]), style: Object.assign({}, st || {}, { code: true }) });\n    else if (m[10]) out.push({ type: 'emoji', name: m[10] });\n  }\n  txt(s.slice(last));\n  return out;\n}\nfunction toBlocks(text) {\n  const BUL = /^(\\s*)([•◦▪▸‣⁃●]|-)\\s+(.*)$/;\n  const els = []; let sec = null, list = null;\n  const flush = () => { if (sec && sec.elements.length) els.push(sec); sec = null; };\n  for (const l of String(text || '').split('\\n')) {\n    const m = l.match(BUL);\n    if (m) {\n      flush();\n      const ind = (m[1].length >= 2 || m[2] === '◦') ? 1 : 0;\n      if (!list || list.indent !== ind) { list = { type: 'rich_text_list', style: 'bullet', indent: ind, elements: [] }; els.push(list); }\n      const inner = rtInline(m[3]);\n      list.elements.push({ type: 'rich_text_section', elements: inner.length ? inner : [{ type: 'text', text: ' ' }] });\n    } else {\n      list = null;\n      if (!sec) sec = { type: 'rich_text_section', elements: [] };\n      else sec.elements.push({ type: 'text', text: '\\n' });\n      sec.elements.push(...rtInline(l));\n    }\n  }\n  flush();\n  return els.length ? [{ type: 'rich_text', elements: els }] : undefined;\n}\n\nconst BUL_LINE = /^\\s*[•◦▪▸‣⁃●]\\s+/m;\n// Bare links become real links (rich text does not auto-link).\nconst linkify = t => t.replace(/(^|[\\s(])(https?:\\/\\/[^\\s<>|)]*[^\\s<>|).,:;!?])/g, '$1<$2>');\n// Same text the post used to build inline.\nconst text = ' *Weekly Stale Report — ' + $('Prep').first().json.dateStr + '*\\n• Stale leads: ' + $('Build Leads').first().json.count + '\\n• Stale contacts: ' + $('Build Contacts').first().json.count + '\\nSheet: https://docs.google.com/spreadsheets/d/' + $('Create Sheet').first().json.id + '/edit';\nconst out = Object.assign({}, $json, { text });\nif (BUL_LINE.test(text)) { const b = toBlocks(linkify(text)); if (b) out.blocks = b; }\nreturn { json: out };"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Slack list blocks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2208,
+        192
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule Monday AM": {
+      "main": [
+        [
+          {
+            "node": "Prep",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prep": {
+      "main": [
+        [
+          {
+            "node": "Create Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Sheet": {
+      "main": [
+        [
+          {
+            "node": "Setup Tabs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Setup Tabs": {
+      "main": [
+        [
+          {
+            "node": "Query Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Leads": {
+      "main": [
+        [
+          {
+            "node": "Build Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Leads": {
+      "main": [
+        [
+          {
+            "node": "Write Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Leads": {
+      "main": [
+        [
+          {
+            "node": "Query Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Contacts": {
+      "main": [
+        [
+          {
+            "node": "Build Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Contacts": {
+      "main": [
+        [
+          {
+            "node": "Write Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Contacts": {
+      "main": [
+        [
+          {
+            "node": "Slack list blocks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack list blocks": {
+      "main": [
+        [
+          {
+            "node": "Slack Notify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {},
+  "tags": []
+}
