@@ -1,0 +1,107 @@
+{
+  "name": "Ops — Azure Resource Group Change Alert",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "YOUR_ID",
+        "options": {}
+      },
+      "name": "From Azure Monitor",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Azure common alert schema -> short, spaced Slack text.\nconst b = ($input.first().json.body) || {};\nconst es = (b.data && b.data.essentials) || {};\nconst ctx = (b.data && b.data.alertContext) || {};\nconst op = ctx.operationName || (es.alertTargetIDs || []).join(', ') || 'unknown change';\nconst who = ctx.caller || 'unknown';\nconst res = String(ctx.resourceId || (es.alertTargetIDs || [])[0] || '').split('/').slice(-2).join('/') || 'rg-acme-ai';\nconst when = ctx.eventTimestamp || es.firedDateTime || '';\nconst status = ctx.status || es.monitorCondition || '';\nconst ist = when ? new Date(new Date(when).getTime() + 5.5 * 3600e3).toISOString().replace('T', ' ').slice(0, 16) + ' IST' : '';\nconst text = [\n  `:alert: *Change in Azure resource group rg-acme-ai* <!subteam^S_GROUP_ID>`,\n  `*What:* ${op}\\n*On:* ${res}\\n*Status:* ${status}`,\n  `*Who:* ${who}\\n*When:* ${ist}`,\n  `If this wasn't you or the migration agent, check it in Azure:\\nrg-acme-ai → Activity log.`,\n].join('\\n\\n');\nreturn [{ json: { text } }];\n"
+      },
+      "name": "Write alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: 'C_CHANNEL_ID', text: $json.text, unfurl_links: false }) }}",
+        "options": {}
+      },
+      "name": "Post to #acme-website-alerts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        448,
+        0
+      ],
+      "id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst s = $input.first().json;\nif (!s.ok) throw new Error('rg-acme-ai change alert did not post to Slack: ' + (s.error || 'unknown'));\nreturn [{ json: { ok: true } }];\n"
+      },
+      "name": "Posted?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        0
+      ],
+      "id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "connections": {
+    "From Azure Monitor": {
+      "main": [
+        [
+          {
+            "node": "Write alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write alert": {
+      "main": [
+        [
+          {
+            "node": "Post to #acme-website-alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to #acme-website-alerts": {
+      "main": [
+        [
+          {
+            "node": "Posted?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {},
+  "tags": []
+}

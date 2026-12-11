@@ -1,0 +1,339 @@
+{
+  "name": "Ops — Domain Email Health (SPF/DMARC/Blocklist)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 0 9 * * *"
+            }
+          ]
+        }
+      },
+      "name": "Every day 9am IST",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "parameters": {
+        "url": "https://api.cloudflare.com/client/v4/zones",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "cloudflareApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "per_page",
+              "value": "50"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Read every domain in Cloudflare",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "parameters": {
+        "jsCode": "const out=[];for(const it of $input.all()){for(const z of (it.json.result||[])){out.push({json:{zoneId:z.id,domain:z.name}})}}\nif(!out.length) throw new Error('The Cloudflare key returned no domains: it may have expired or lost access.');\nreturn out;"
+      },
+      "name": "One item per domain",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        0
+      ],
+      "id": "YOUR_GOOGLE_FILE_ID"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.cloudflare.com/client/v4/zones/{{ $json.zoneId }}/dns_records",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "cloudflareApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "per_page",
+              "value": "500"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Read the domain's records",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        672,
+        0
+      ],
+      "id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "parameters": {
+        "url": "=https://dns.google/resolve?name={{ $('One item per domain').item.json.domain }}.dbl.spamhaus.org&type=A",
+        "options": {}
+      },
+      "name": "Blocklist lookup",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "parameters": {
+        "url": "https://api.cloudflare.com/client/v4/accounts/YOUR_ID/tokens/verify",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "cloudflareApi",
+        "options": {}
+      },
+      "name": "Key expiry",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1104,
+        0
+      ],
+      "executeOnce": true,
+      "id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "parameters": {
+        "jsCode": "const LINE='━━━━━━━━━━━━━━━━━━━━';\n// Config. OUTREACH: domains our cold outreach sends from (empty until the cold domains go live).\n// PLANNED: domains on a DMARC ramp IT owns, reported as planned, never posted red.\nconst OUTREACH=[]; const PLANNED=['example.com'];\nconst IT_CH='C_CHANNEL_ID', TEAM_CH='C_CHANNEL_ID', OPERATOR='<@U_USER_ID>';\nconst IT_TAG=$('Config').first().json.itOpsTag; // Slack user-group mention for @it-ops, read from the Config node\nconst domains=$('One item per domain').all().map(i=>i.json);\nconst recs=$('Read the domain\\'s records').all().map(i=>i.json.result||[]);\nconst bl=$('Blocklist lookup').all().map(i=>i.json);\nconst tok=$('Key expiry').first().json.result||{};\nconst strip=s=>(s||'').replace(/^\"|\"$/g,'').replace(/\" \"/g,'');\nconst results=[];\ndomains.forEach((d,ix)=>{\n  const r=recs[ix]||[]; const apex=r.filter(x=>x.name===d.domain);\n  const mx=apex.filter(x=>x.type==='MX');\n  const spf=apex.filter(x=>x.type==='TXT').map(x=>strip(x.content)).filter(t=>/^v=spf1/i.test(t));\n  const dmarc=r.filter(x=>x.type==='TXT'&&x.name==='_dmarc.'+d.domain).map(x=>strip(x.content)).find(t=>/^v=dmarc1/i.test(t));\n  const policy=dmarc?((dmarc.match(/\\bp=([a-z]+)/i)||[])[1]||'').toLowerCase():'';\n  const pct=dmarc?parseInt((dmarc.match(/\\bpct=(\\d+)/i)||[])[1]||'100',10):0;\n  const ans=(bl[ix]&&bl[ix].Answer)||[]; const codes=ans.map(a=>a.data);\n  const listed=codes.some(c=>/^127\\.0\\.1\\.\\d+$/.test(c)); const blUnknown=codes.some(c=>/^127\\.255\\.255\\./.test(c));\n  const problems=[]; let kind;\n  if(!mx.length){\n    kind='no mail';\n    const locked=spf.some(s=>/^v=spf1\\s+-all$/i.test(s.trim()))&&policy==='reject';\n    if(!locked) problems.push({route:'it',key:d.domain+':lock',what:'needs lock',\n      why:'It has no mail service, so anyone can send email pretending to be '+d.domain+' until it publishes \"this domain sends no mail\". Gmail and Outlook check this on every email.',\n      fix:['Open Cloudflare, pick '+d.domain+', then DNS, then Records.','Add a TXT record. Name: @. Content: v=spf1 -all','Add a TXT record. Name: _dmarc. Content: v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s','Add an MX record. Name: @. Mail server: . (a single dot). Priority: 0.','Check it worked: tomorrow\\'s check stays quiet for this domain.']});\n  } else {\n    kind='mail';\n    if(spf.length!==1) problems.push({route:'team',key:d.domain+':spf',what:spf.length?'more than one SPF record':'no SPF record',\n      why:'SPF tells Gmail and Outlook which servers may send for '+d.domain+'. Without exactly one, real mail can land in spam and fakes get through.',\n      fix:['Open Cloudflare, pick '+d.domain+', then DNS, then Records.','Keep exactly one TXT record at @ that starts v=spf1 and lists the mail provider. For Google: v=spf1 include:_spf.google.com ~all','Check it worked: tomorrow\\'s check stays quiet for this domain.']});\n    if(!dmarc) problems.push({route:'team',key:d.domain+':dmarc',what:'no DMARC record',\n      why:'Without DMARC, mail servers aren\\'t told what to do with fakes of '+d.domain+'.',\n      fix:['Add a TXT record. Name: _dmarc. Content: v=DMARC1; p=quarantine; rua=mailto:user@example.com','Check it worked: tomorrow\\'s check stays quiet for this domain.']});\n    else if(policy==='none'&&!PLANNED.includes(d.domain)) problems.push({route:'team',key:d.domain+':pnone',what:'DMARC is monitor only (p=none)',\n      why:'Fakes of '+d.domain+' are reported but still delivered to inboxes.',\n      fix:['Plan it as one ramp, one domain at a time, the same way as example.com.','Read the DMARC reports first. Move on only once they show every real sender for '+d.domain+' passing.','Then change the _dmarc TXT record to p=quarantine; pct=25 and leave it a week.','A clean week: change it to p=quarantine with no pct (100%). Never jump straight to full quarantine.','Note each step and its date on the IT card for this domain.']});\n  }\n  if(listed) problems.push({route:'team',key:d.domain+':bl',what:'on the Spamhaus blocklist',\n    why:'Mail from or linking to '+d.domain+' is likely being blocked or sent to spam.',\n    fix:['Pause any sending on '+d.domain+' in Instantly.','Look the domain up at check.spamhaus.org and follow its removal steps.','Check it worked: tomorrow\\'s check stays quiet for this domain.']});\n  results.push({domain:d.domain,kind,policy,pct,blocklist:listed?'listed':(blUnknown?'not checked (resolver refused)':'clear'),problems});\n});\n// key expiry\nlet keyNote=null;\nif(tok.expires_on){const days=Math.floor((new Date(tok.expires_on)-new Date())/864e5); if(days<=7) keyNote={days,expires:tok.expires_on.slice(0,10)};}\nconst st=$getWorkflowStaticData('global'); st.open=st.open||{}; st.green=st.green||[];\nconst all=results.flatMap(r=>r.problems); const nowKeys=new Set(all.map(p=>p.key));\nconst newIt=all.filter(p=>!st.open[p.key]);\nconst newTeam=newIt.filter(p=>OUTREACH.includes(p.key.split(':')[0])&&!st.open['team:'+p.key]);\nconst closed=Object.keys(st.open).filter(k=>!nowKeys.has(k.replace(/^team:/,''))&&k!=='key:expiry').map(k=>({key:k,ts:st.open[k].ts,channel:st.open[k].channel}));\nconst today=new Date().toISOString().slice(0,10);\nst.green=st.green.filter(g=>g.date!==today).concat([{date:today,green:all.length===0}]).slice(-14);\nconst T=(t,b)=>({type:'text',text:t,...(b?{style:{bold:true}}:{})});\nconst sec=(els)=>({type:'rich_text_section',elements:els});\nconst list=(items,indent)=>({type:'rich_text_list',style:'bullet',indent:indent||0,elements:items.map(x=>sec(x))});\nconst lineB=()=>sec([T(LINE)]);\nconst msg=(head,probs,tail)=>{const el=[lineB(),sec(head),];probs.forEach(p=>{el.push(list([[T(p.key.split(':')[0]+': '+p.what,true)]],0));el.push(list([[T('Why it matters: '+p.why)]].concat(p.fix.map((f,i)=>[T('Step '+(i+1)+': '+f)])),1));});if(tail) el.push(sec([T('\\n'+tail)]));el.push(lineB());return [{type:'rich_text',elements:el}];};\nconst plain=(h,probs,tail)=>LINE+'\\n'+h+'\\n'+probs.map(p=>p.key.split(':')[0]+': '+p.what).join('\\n')+(tail?'\\n'+tail:'')+'\\n'+LINE;\nconst emoji=(n)=>({type:'emoji',name:n});\nconst out=[];\nif(newIt.length){const h='Domains check: '+newIt.length+' to fix';out.push({json:{channel:IT_CH,keys:newIt.map(p=>p.key),text:plain(':alert: '+h+' '+IT_TAG,newIt,'Every follow-up stays in this thread.'),blocks:msg([emoji('alert'),T(' '+h+' ',true),...(IT_TAG.match(/U[A-Z0-9]+/g)||[]).flatMap(u=>[{type:'user',user_id:u},T(' ')])],newIt,'Every follow-up stays in this thread.')}});}\nif(newTeam.length){const h='Outreach domain at risk: pause sending';const tail='Pause sending on '+[...new Set(newTeam.map(p=>p.key.split(':')[0]))].join(', ')+' in Instantly until IT closes the fix in #acme-it-alerts. Every follow-up stays in this thread.';out.push({json:{channel:TEAM_CH,keys:newTeam.map(p=>'team:'+p.key),text:plain(':alert: '+h+' '+OPERATOR,newTeam,tail),blocks:msg([emoji('alert'),T(' '+h+' ',true),{type:'user',user_id:'U_USER_ID'}],newTeam,tail)}});}\nif(keyNote) out.push({json:{channel:'C_CHANNEL_ID',keys:['key:expiry'],text:LINE+'\\n:alert: *The  — Domains — Health key expires in '+keyNote.days+' days ('+keyNote.expires+')* @acme-approvers\\n\\nRegister the new key with Credential Hygiene first, then the Founder creates it and copies it into n8n. The old one is deleted the same day.\\n'+LINE,blocks:[{type:'rich_text',elements:[lineB(),sec([emoji('alert'),T(' The  — Domains — Health key expires in '+keyNote.days+' days ('+keyNote.expires+') ',true),T('@acme-approvers')]),sec([T('Register the new key with Credential Hygiene first, then the Founder creates it and copies it into n8n. The old one is deleted the same day.')]),lineB()]}]}});\nclosed.forEach(c=>out.push({json:{channel:c.channel,thread_ts:c.ts,keys:[c.key],close:true,text:LINE+'\\n:mega-approved: '+c.key.replace(/^team:/,'').split(':')[0]+': back to green. Closed.\\n'+LINE,blocks:[{type:'rich_text',elements:[lineB(),sec([emoji('mega-approved'),T(' '+c.key.replace(/^team:/,'').split(':')[0]+': back to green. Closed.')]),lineB()]}]}}));\nst.lastRun={date:today,checked:results.length,red:all.length,results};\nreturn out.length?out:[{json:{quiet:true,checked:results.length,results}}];\n"
+      },
+      "name": "Check each domain against the standard",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1328,
+        0
+      ],
+      "id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.quiet }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Anything to say?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1552,
+        0
+      ],
+      "id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $json.channel }}",
+          "mode": "id"
+        },
+        "messageType": "block",
+        "blocksUi": "={{ JSON.stringify({blocks: $json.blocks}) }}",
+        "text": "={{ $json.text }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "thread_ts": {
+            "replyValues": {
+              "thread_ts": "={{ $json.thread_ts || '' }}"
+            }
+          },
+          "mrkdwn": true
+        }
+      },
+      "name": "Post to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1760,
+        -80
+      ],
+      "id": "YOUR_GOOGLE_FILE_ID"
+    },
+    {
+      "parameters": {
+        "jsCode": "const st=$getWorkflowStaticData('global'); st.open=st.open||{};\nconst sent=$('Check each domain against the standard').all().map(i=>i.json);\nconst posted=$input.all().map(i=>i.json);\nsent.forEach((s,ix)=>{ if(s.quiet) return; const p=posted[ix]||{}; const ts=s.thread_ts||p.ts||(p.message&&p.message.ts);\n  (s.keys||[]).forEach(k=>{ if(s.close) delete st.open[k]; else st.open[k]={ts,channel:s.channel}; }); });\nreturn [{json:{open:Object.keys(st.open)}}];\n"
+      },
+      "name": "Remember open threads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1984,
+        -80
+      ],
+      "id": "00000000-0000-0000-0000-000000000000"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Who IT's alerts tag: the @it-ops Slack group (whoever is in IT), per the Tag Roles card (Dec 8). Never a named person.\nreturn [{json:{itOpsTag:'<!subteam^S_GROUP_ID>'}}]"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1328,
+        208
+      ],
+      "executeOnce": true
+    }
+  ],
+  "connections": {
+    "Every day 9am IST": {
+      "main": [
+        [
+          {
+            "node": "Read every domain in Cloudflare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read every domain in Cloudflare": {
+      "main": [
+        [
+          {
+            "node": "One item per domain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per domain": {
+      "main": [
+        [
+          {
+            "node": "Read the domain's records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the domain's records": {
+      "main": [
+        [
+          {
+            "node": "Blocklist lookup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Blocklist lookup": {
+      "main": [
+        [
+          {
+            "node": "Key expiry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Key expiry": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check each domain against the standard": {
+      "main": [
+        [
+          {
+            "node": "Anything to say?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to say?": {
+      "main": [
+        [
+          {
+            "node": "Post to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Post to Slack": {
+      "main": [
+        [
+          {
+            "node": "Remember open threads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Check each domain against the standard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {},
+  "tags": []
+}

@@ -1,0 +1,517 @@
+{
+  "name": "Ops — n8n Standards Audit",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 9,
+              "triggerAtMinute": 30
+            }
+          ]
+        }
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Daily 09:30 IST",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select json_build_object(\n 'now', now(),\n 'workflows', (select json_agg(json_build_object('id',w.id,'name',w.name,'active',w.active,'archived',w.\"isArchived\",'nodes',coalesce(h.nodes,w.nodes),'connections',coalesce(h.connections,w.connections),'readLive',h.\"versionId\" is not null,'lastRun',(select max(e.\"startedAt\") from execution_entity e where e.\"workflowId\"=w.id),'settings',w.settings,'updatedAt',w.\"updatedAt\",'project',p.name,'projectId',p.id)) from workflow_entity w join shared_workflow s on s.\"workflowId\"=w.id and s.role='workflow:owner' join project p on p.id=s.\"projectId\" left join workflow_history h on w.active and h.\"versionId\"=w.\"activeVersionId\" where not w.\"isArchived\"),\n 'creds', (select json_agg(json_build_object('id',c.id,'name',c.name,'type',c.type,'updatedAt',c.\"updatedAt\",'projectId',p.id,'project',p.name)) from credentials_entity c join shared_credentials sc on sc.\"credentialsId\"=c.id and sc.role='credential:owner' join project p on p.id=sc.\"projectId\"),\n 'users', (select json_agg(json_build_object('id',u.id,'email',u.email,'disabled',u.disabled)) from \"user\" u),\n 'keys', (select json_agg(json_build_object('userId',k.\"userId\",'label',k.label)) from user_api_keys k),\n 'failures', (select \"staticData\" from workflow_entity where id='YOUR_N8N_ID')\n) as data",
+        "options": {}
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Read n8n state",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        224,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "resource": "user",
+        "operation": "getAll",
+        "returnAll": true
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Get Slack users",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        448,
+        0
+      ],
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===== Ops — n8n Standards Audit : \"Run the audit\" =====\n// Reads n8n's own database (read-only login) and checks every live workflow\n// against Acme's standard. It never changes a workflow.\n// Output: one item per Slack message (and one email item on the monthly review).\n// Every finding repeats daily until fixed or confirmed. Escalation: Operator\n// every day, plus Coordinator from day 3, plus Founder from day 5.\n\nconst SVC_PROJECT = 'YOUR_N8N_ID';           // Ops Acme (automation@)\nconst ERROR_ALERT = 'YOUR_N8N_ID';           // Ops — Error Alert\nconst AUDIT_ID = $workflow.id;\nconst ALERTS = 'C_CHANNEL_ID';                     // #n8n-alerts\nconst OPERATOR = '<@U_USER_ID>';                // n8n Operator (the team)\nconst COORDINATOR = '<!subteam^S_GROUP_ID>'   // @acme-approvers (Founder + Teammate): approvals go to the role, not a person (Tag Roles card, Dec 8);\nconst PRIYA = '<@U_USER_ID>';                    // Teammate (co-founder)             // Coordinator (Teammate)\nconst FOUNDER_ID = 'U_USER_ID';\nconst FOUNDER = '<@' + FOUNDER_ID + '>';\nconst FOUNDER_EMAIL = 'user@example.com';\nconst N8N = 'https://automation.example.com';\nconst FORM = N8N + '/form/n8n-audit-confirm';\n\nconst D = $('Read n8n state').first().json.data || {};\nconst now = new Date(D.now || Date.now());\nconst today = now.toISOString().slice(0, 10);\nconst sd = $getWorkflowStaticData('global');\nsd.confirm = sd.confirm || {};      // key -> {result, by, note, at}\nsd.firstSeen = sd.firstSeen || {};  // finding key -> first day seen\n\nconst workflows = (D.workflows || []).filter(w => w.active && !w.archived);\nconst creds = {};\nfor (const c of D.creds || []) creds[c.id] = c;\nconst esc = t => String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst link = w => `<${N8N}/workflow/${w.id}|${esc(w.name)}>`;\nconst plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;\nconst days = k => Math.floor((now - new Date(sd.firstSeen[k])) / 86400000);\n\nconst findings = [];  // {key, rule, text, ask}\nconst couldNot = [];\nfunction add(key, rule, text, ask) {\n  if (!sd.firstSeen[key]) sd.firstSeen[key] = today;\n  findings.push({ key, rule, text, ask: !!ask, age: days(key) });\n}\n\n// ---------- helpers ----------\nconst INTERNAL = new Set(['code','set','if','switch','merge','noOp','wait','splitInBatches','filter',\n  'itemLists','dateTime','crypto','function','functionItem','executeWorkflow','stickyNote','form',\n  'aggregate','splitOut','sort','limit','removeDuplicates','summarize','compareDatasets','renameKeys',\n  'html','markdown','xml','extractFromFile','convertToFile','dataTable','stopAndError','readWriteFile',\n  'respondToWebhook','editImage','moveBinaryData','spreadsheetFile','executionData','n8n','postgres',\n  'debugHelper','evaluation','start']);\nconst shortType = t => String(t || '').replace(/^n8n-nodes-base\\./, '');\nconst isTrigger = n => /Trigger$/i.test(n.type) || ['n8n-nodes-base.webhook','n8n-nodes-base.cron',\n  'n8n-nodes-base.interval','n8n-nodes-base.start'].includes(n.type);\nconst isExternal = n => String(n.type).startsWith('n8n-nodes-base.') && !isTrigger(n) &&\n  !INTERNAL.has(shortType(n.type)) && !n.disabled;\n// A step that reads or looks something up. HTTP: GET only. Other steps: by operation; when a step\n// sets no operation, n8n's default is used (read from the n8n 2.11.3 node definitions). Unknown = not a read.\nconst READ_OPS = new Set(['get','getAll','getMany','read','info','history','replies','member','search','lookup','download','list','getPermalink']);\nconst DEFAULT_OP = {googleSheets: () => 'read', gmail: r => r === 'label' ? 'getAll' : 'send',\n  googleAnalytics: () => 'get', googleDrive: () => 'upload', slack: r => r === 'user' ? 'info' : (r === '' || r === 'message') ? 'post' : '',\n  trello: () => 'create', zohoCrm: () => 'create'};\nconst isReadStep = n => {\n  const t = shortType(n.type), p = n.parameters || {};\n  if (t === 'httpRequest') return String(p.method || 'GET').toUpperCase() === 'GET';\n  let op = p.operation;\n  if (!op) { const d = DEFAULT_OP[t]; op = d ? d(p.resource || '') : ''; }\n  return READ_OPS.has(op);\n};\n\nfunction frequency(w) {\n  // 'frequent' (more often than hourly), 'rare' (weekly or less often, or event-driven\n  // from email/forms), or 'normal'.\n  let freq = 'normal';\n  for (const n of w.nodes || []) {\n    if (n.disabled) continue;\n    const t = n.type;\n    if (t === 'n8n-nodes-base.scheduleTrigger') {\n      for (const r of (n.parameters?.rule?.interval || [])) {\n        const f = r.field || 'days';\n        if (f === 'seconds' || f === 'minutes') freq = 'frequent';\n        else if (f === 'hours' && Number(r.hoursInterval || 1) < 1) freq = 'frequent';\n        else if (f === 'cronExpression') {\n          const parts = String(r.expression || '').trim().split(/\\s+/);\n          const min = parts.length === 6 ? parts[1] : parts[0];\n          const hr = parts.length === 6 ? parts[2] : parts[1];\n          const dom = parts.length === 6 ? parts[3] : parts[2];\n          const dow = parts.length === 6 ? parts[5] : parts[4];\n          if (/[*\\/,-]/.test(min || '')) freq = 'frequent';\n          else if (freq !== 'frequent' && ((dom && dom !== '*' && dom !== '?') || (dow && dow !== '*' && dow !== '?')) && !/[*\\/,-]/.test(hr || '')) freq = 'rare';\n        } else if ((f === 'weeks' || f === 'months') && freq === 'normal') freq = 'rare';\n      }\n    } else if (t === 'n8n-nodes-base.cron') {\n      freq = 'frequent';\n    } else if (['n8n-nodes-base.gmailTrigger','n8n-nodes-base.emailReadImap','n8n-nodes-base.formTrigger'].includes(t) && freq === 'normal') {\n      freq = 'rare';\n    }\n  }\n  return freq;\n}\n\nfunction credsOf(w) {\n  const out = [];\n  for (const n of w.nodes || []) {\n    if (n.disabled) continue;\n    for (const [type, ref] of Object.entries(n.credentials || {})) {\n      if (ref && ref.id) out.push({ id: ref.id, type, name: ref.name, node: n.name });\n    }\n  }\n  return out;\n}\n\n// Slack rich text: \"• \" lines become real list blocks, so no message posts typed bullets.\nconst RT_RE = /<@([A-Z0-9]+)>|<#([A-Z0-9]+)(?:\\|[^>]*)?>|<!(here|channel|everyone)>|<((?:https?|mailto):[^|>]+)\\|([^>]+)>|<((?:https?|mailto):[^>]+)>|(?<![A-Za-z0-9])\\*([^*\\n]+)\\*(?![A-Za-z0-9])|(?<![A-Za-z0-9])_([^_\\n<>]+)_(?![A-Za-z0-9])|\\x60([^\\x60\\n]+)\\x60|(?<![A-Za-z0-9]):([a-z][a-z0-9_+\\-]*):/g;\nconst rtDec = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');\nfunction rtInline(s, st) {\n  const out = []; let last = 0, m;\n  const re = new RegExp(RT_RE.source, 'g');\n  const txt = t => { if (t) out.push(st ? { type: 'text', text: rtDec(t), style: Object.assign({}, st) } : { type: 'text', text: rtDec(t) }); };\n  while ((m = re.exec(s))) {\n    txt(s.slice(last, m.index)); last = re.lastIndex;\n    if (m[1]) out.push({ type: 'user', user_id: m[1] });\n    else if (m[2]) out.push({ type: 'channel', channel_id: m[2] });\n    else if (m[3]) out.push({ type: 'broadcast', range: m[3] });\n    else if (m[4]) {\n      const b = /^\\*[^*]+\\*$/.test(m[5]);\n      const L = { type: 'link', url: m[4], text: rtDec(b ? m[5].slice(1, -1) : m[5]) };\n      const s2 = Object.assign({}, st || {}, b ? { bold: true } : {});\n      if (Object.keys(s2).length) L.style = s2;\n      out.push(L);\n    }\n    else if (m[6]) out.push({ type: 'link', url: m[6] });\n    else if (m[7]) out.push(...rtInline(m[7], Object.assign({}, st || {}, { bold: true })));\n    else if (m[8]) out.push(...rtInline(m[8], Object.assign({}, st || {}, { italic: true })));\n    else if (m[9]) out.push({ type: 'text', text: rtDec(m[9]), style: Object.assign({}, st || {}, { code: true }) });\n    else if (m[10]) out.push({ type: 'emoji', name: m[10] });\n  }\n  txt(s.slice(last));\n  return out;\n}\nfunction toBlocks(text) {\n  const BUL = /^(\\s*)([•◦▪▸‣⁃●]|-)\\s+(.*)$/;\n  const els = []; let sec = null, list = null;\n  const flush = () => { if (sec && sec.elements.length) els.push(sec); sec = null; };\n  for (const l of String(text || '').split('\\n')) {\n    const m = l.match(BUL);\n    if (m) {\n      flush();\n      const ind = (m[1].length >= 2 || m[2] === '◦') ? 1 : 0;\n      if (!list || list.indent !== ind) { list = { type: 'rich_text_list', style: 'bullet', indent: ind, elements: [] }; els.push(list); }\n      const inner = rtInline(m[3]);\n      list.elements.push({ type: 'rich_text_section', elements: inner.length ? inner : [{ type: 'text', text: ' ' }] });\n    } else {\n      list = null;\n      if (!sec) sec = { type: 'rich_text_section', elements: [] };\n      else sec.elements.push({ type: 'text', text: '\\n' });\n      sec.elements.push(...rtInline(l));\n    }\n  }\n  flush();\n  return els.length ? [{ type: 'rich_text', elements: els }] : undefined;\n}\n\n// ---------- the rules ----------\nconst usedCreds = {};  // credId -> Set(workflow names)\nfor (const w of workflows) {\n  if (w.id === AUDIT_ID) continue;\n  const s = w.settings || {};\n  const isErr = w.id === ERROR_ALERT;\n\n  // Rule 1: error alert on.\n  if (!isErr && s.errorWorkflow !== ERROR_ALERT)\n    add(`r1:${w.id}`, 1, link(w));\n\n  // Rule 2: no workflow saves successful runs (card 185, 9 Dec: was frequent workflows only, which missed event-driven ones).\n  const freq = frequency(w);\n  if (s.saveDataSuccessExecution !== 'none')\n    add(`r2:${w.id}`, 2, link(w));\n\n  // Rule 3: lives in the company space.\n  if (w.projectId !== SVC_PROJECT)\n    add(`r3:${w.id}`, 3, `${link(w)} (in ${esc(w.project)})`);\n\n  const cs = credsOf(w);\n  for (const c of cs) {\n    (usedCreds[c.id] = usedCreds[c.id] || new Set()).add(w.name);\n    const real = creds[c.id];\n    // Rule 4: no Slack login that posts as a person.\n    if (c.type === 'slackOAuth2Api')\n      add(`r4:${w.id}:${c.id}`, 4, `${link(w)} → *${esc(c.node)}* (\"${esc((real && real.name) || c.name)}\")`);\n    // Rule 5: every login owned by the company space.\n    if (!real)\n      add(`r5x:${w.id}:${c.id}`, '5x', `${link(w)} → *${esc(c.node)}* points at a login that no longer exists (\"${esc(c.name)}\"), so this step fails when it runs`);\n    else if (real.projectId !== SVC_PROJECT)\n      add(`r5:${w.id}:${c.id}`, 5, `${link(w)} → *${esc(c.node)}* (\"${esc(real.name)}\", owned by ${esc(real.project)})`);\n  }\n\n  // Rule 9: steps that read or look something up retry on a blip. Steps that send or write\n  // are never listed: a retry there can send twice.\n  const noRetry = (w.nodes || []).filter(n => isExternal(n) && isReadStep(n) && !n.retryOnFail).map(n => n.name);\n  if (noRetry.length)\n    add(`r9:${w.id}`, 9, `${link(w)} (${noRetry.length})`);\n\n  // Rule 10: rarely-firing workflows that post to Slack need a recorded test post after any change.\n  const postsSlack = (w.nodes || []).some(n => !n.disabled && n.type === 'n8n-nodes-base.slack');\n  if (freq === 'rare' && postsSlack) {\n    const key = `test:${w.id}:${String(w.updatedAt).slice(0, 19)}`;\n    if (!sd.confirm[key])\n      add(key, 10, `${link(w)}, changed ${String(w.updatedAt).slice(0, 10)}. Check ID \\`${key}\\``, true);\n  }\n}\n\n// Rules 11-13 cover every workflow, switched-off ones too (archived ones are skipped).\nconst lkAll = w => link(w) + (w.active ? '' : ' _(switched off)_');\nconst BULLET_RE = /[•◦▪▸‣⁃●]|\\\\u(2022|25e6|25aa|25b8|2023|2043|25cf)/i;\nfunction graph(w) {\n  if (!w.connections) return null;\n  const fwd = {};\n  for (const [from, c] of Object.entries(w.connections || {}))\n    for (const arr of Object.values(c || {}))\n      for (const [oi, o] of (arr || []).entries())\n        for (const x of (o || [])) (fwd[from] = fwd[from] || []).push({ to: x.node, oi });\n  return fwd;\n}\n// If a workflow's connections can't be read, every step counts as reachable (whole-workflow check).\nfunction reach(start, fwd, viaOut, all) {\n  if (!fwd) return new Set(all || []);\n  const seen = new Set(); const st = [];\n  for (const e of (fwd[start] || [])) if (viaOut === undefined || e.oi === viaOut) st.push(e.to);\n  while (st.length) { const n = st.pop(); if (seen.has(n)) continue; seen.add(n); for (const e of (fwd[n] || [])) st.push(e.to); }\n  return seen;\n}\nconst waitSecs = n => { const q = n.parameters || {}; const u = { seconds: 1, minutes: 60, hours: 3600, days: 86400 }[q.unit || ((n.typeVersion || 1) >= 1.1 ? 'seconds' : 'hours')] || 1; return Number(q.amount == null ? 1 : q.amount) * u; };\nconst isTrelloWrite = n => (n.type === 'n8n-nodes-base.trello' && !isReadStep(n)) ||\n  (shortType(n.type) === 'httpRequest' && /api\\.trello\\.com/.test(String((n.parameters || {}).url || '')) && !isReadStep(n));\n// A write: a native step that sends, creates, updates or deletes; an HTTP step only when it calls a known write API\n// (an HTTP POST to an AI model or a CRM search reads, it does not write).\nconst WRITE_URL = /slack\\.com\\/api\\/(chat\\.|reactions\\.|files\\.|conversations\\.(invite|kick|archive|create|rename|setTopic|setPurpose))|api\\.trello\\.com|sheets\\.googleapis\\.com|gmail\\.googleapis\\.com|graph\\.facebook\\.com\\/.*\\/messages|zohoapis\\.[a-z.]+\\/crm\\/v\\d+\\/(?!coql)/i;\nconst isWriteStep = n => !n.disabled && isExternal(n) && !isReadStep(n) &&\n  (shortType(n.type) !== 'httpRequest' || WRITE_URL.test(String((n.parameters || {}).url || '')));\nconst continuesOnError = n => n.onError === 'continueRegularOutput' || n.onError === 'continueErrorOutput' || n.continueOnFail === true;\nconst failsRun = n => !n.disabled && (n.type === 'n8n-nodes-base.stopAndError' ||\n  (/^(code|function|functionItem)$/.test(shortType(n.type)) && /\\bthrow\\b/.test(String((n.parameters || {}).jsCode || (n.parameters || {}).functionCode || ''))));\nconst allWfs = (D.workflows || []).filter(w => !w.archived);\n// Typed bullets are allowed where the message goes to WhatsApp, which has no Slack lists (ruled 23 Nov).\n\n// People who can be @-tagged: current, non-bot Slack members. Used by rule 14 and the switched-off list.\nconst SLACK_PEOPLE = (() => { try { return $('Get Slack users').all().map(i => i.json).filter(u => u && u.id && !u.deleted && !u.is_bot && u.id !== 'USLACKBOT'); } catch (e) { return []; } })();\nconst slackIdByEmail = {};\nfor (const u of SLACK_PEOPLE) { const e = u.profile && u.profile.email; if (e) slackIdByEmail[e.toLowerCase()] = u.id; }\nconst reEsc = s => s.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');\nconst PEOPLE = [];\n{\n  const seen = new Set();\n  const addName = n => { n = String(n || '').trim(); if (n.length < 4 || seen.has(n) || !/^[A-Z]/.test(n)) return; seen.add(n); PEOPLE.push({ name: n, id: curId, re: new RegExp('(^|[^A-Za-z])' + reEsc(n) + '(?![A-Za-z])'), pair: new RegExp(reEsc(curId) + '.{0,80}?' + reEsc(n) + '|' + reEsc(n) + '.{0,80}?' + reEsc(curId), 'g') }); };\n  let curId = '';\n  for (const u of SLACK_PEOPLE) {\n    curId = u.id;\n    const real = String(u.real_name || (u.profile && u.profile.real_name) || '').trim();\n    if (real.includes(' ')) addName(real);\n    addName(real.split(/\\s+/)[0]);\n    const disp = String((u.profile && u.profile.display_name) || '').trim();\n    if (disp && !disp.includes(' ')) addName(disp);\n  }\n}\n\nconst BULLETS_OK = new Set(['YOUR_N8N_ID']);  // Geo WA — WhatsApp Follow-up\nfor (const w of allWfs) {\n  const nodes = (w.nodes || []).filter(n => !n.disabled);\n  const byName = {}; for (const n of nodes) byName[n.name] = n;\n  const fwd = graph(w);\n  const names = xs => xs.map(x => '*' + esc(x) + '*').join(', ');\n  // Rule 11: Slack lists use real list blocks, never typed bullet characters.\n  const postsSlackAny = nodes.some(n => n.type === 'n8n-nodes-base.slack' || /slack\\.com\\/api/.test(String((n.parameters || {}).url || '')));\n  if (postsSlackAny && !BULLETS_OK.has(w.id) && !JSON.stringify(w.nodes || []).includes('rich_text_list')) {\n    const typed = nodes.filter(n => BULLET_RE.test(JSON.stringify(n.parameters || {}))).map(n => n.name);\n    if (typed.length) add('r11:' + w.id, 11, lkAll(w) + ' → ' + names(typed));\n  }\n  // Rule 12: Trello writes go one at a time, at least 1 second apart.\n  const loops = nodes.filter(n => n.type === 'n8n-nodes-base.splitInBatches' && Number((n.parameters || {}).batchSize || ((n.typeVersion || 1) >= 3 ? 1 : 10)) === 1 /* the editor drops defaults: v3 loops default to 1 */);\n  const unpaced = nodes.filter(isTrelloWrite).filter(n => {\n    if (n.executeOnce) return false;\n    const b = ((n.parameters || {}).options || {}).batching;\n    if (b && b.batch && Number(b.batch.batchSize) === 1 && Number(b.batch.batchInterval) >= 1000) return false;\n    return !loops.some(L => {\n      const body = reach(L.name, fwd, (L.typeVersion || 1) >= 3 ? 1 : 0, Object.keys(byName));\n      if (!body.has(n.name) || !body.has(L.name)) return false;\n      return [...body].some(x => byName[x] && byName[x].type === 'n8n-nodes-base.wait' && waitSecs(byName[x]) >= 1);\n    });\n  }).map(n => n.name);\n  if (unpaced.length) add('r12:' + w.id, 12, lkAll(w) + ' → ' + names(unpaced));\n  // Rule 13: a write step set to continue on error must be followed by a step that fails the run.\n  const silent = nodes.filter(n => isWriteStep(n) && continuesOnError(n))\n    .filter(n => ![...reach(n.name, fwd, undefined, Object.keys(byName))].some(x => byName[x] && failsRun(byName[x]))).map(n => n.name);\n  if (silent.length) add('r13:' + w.id, 13, lkAll(w) + ' → ' + names(silent));\n  // Rule 14: a person named in a Slack message is always an @-tag, never plain text (Founder, 25 Nov).\n  if (postsSlackAny && PEOPLE.length) {\n    const hits = new Set();\n    for (const n of nodes) {\n      const s = JSON.stringify(n.parameters || {}).replace(/<@[A-Z0-9]+(\\|[^>]*)?>/g, ' ').replace(/(?<!:)\\/\\/.*?(?=\\\\n|$)/g, ' ');\n      // A name sitting next to that person's own Slack ID is a lookup table (ID to name), not a message.\n      for (const p of PEOPLE) if (p.re.test(s.replace(p.pair, ' '))) hits.add(p.name);\n    }\n    if (hits.size) add('r14:' + w.id, 14, lkAll(w) + ' → ' + [...hits].sort().map(x => '*' + esc(x) + '*').join(', '));\n  }\n  // Rule 15 (Founder, 25 Nov): Slack shows bot posts less than 7 minutes apart in the same thread, channel or DM\n  // as one long message. Two posts to the same place on one path need a Wait of 7+ minutes between them\n  // (a person replying or clicking in between is a break: that starts a new run). DMs to different people go 1 second apart.\n  {\n    const destOf = n => {\n      const p = n.parameters || {};\n      if (n.type === 'n8n-nodes-base.slack') {\n        if ((p.resource || 'message') !== 'message' || !['post', undefined].includes(p.operation)) return null;\n        const sel = p.select || 'channel';\n        const tgt = String(sel === 'user' ? ((p.user && p.user.value) || p.user || '') : ((p.channelId && p.channelId.value) || p.channelId || ''));\n        const th = (((p.otherOptions || {}).thread_ts || {}).replyValues || {}).thread_ts;\n        return { key: sel + ':' + tgt.replace(/\\s+/g, '') + (th ? '|t:' + String(th).replace(/\\s+/g, '') : ''), dm: sel === 'user', perItem: /\\$json|\\$\\(/.test(tgt) };\n      }\n      if (shortType(n.type) === 'httpRequest' && /chat\\.postMessage/.test(String(p.url || ''))) {\n        const b = String(p.jsonBody || '');\n        const ch = ((b.match(/channel:\\s*([^,}]+)/) || [])[1] || '').trim();\n        const th = ((b.match(/thread_ts:\\s*([^,}]+)/) || [])[1] || '').trim();\n        if (!ch) return null;\n        return { key: 'ch:' + ch.replace(/\\s+/g, '') + (th ? '|t:' + th.replace(/\\s+/g, '') : ''), dm: /dm|user/i.test(ch) && /\\$json/.test(ch), perItem: /\\$json|\\$\\(/.test(ch) };\n      }\n      return null;\n    };\n    const posts = nodes.map(n => ({ n, d: destOf(n) })).filter(x => x.d);\n    const longWait = x => byName[x] && byName[x].type === 'n8n-nodes-base.wait' && waitSecs(byName[x]) >= 420;\n    const reachNoLongWait = (from, to) => {\n      const seen = new Set(); const st = (fwd ? (fwd[from] || []) : []).map(e => e.to);\n      while (st.length) { const x = st.pop(); if (seen.has(x)) continue; seen.add(x); if (x === to) return true; if (longWait(x)) continue; for (const e of (fwd[x] || [])) st.push(e.to); }\n      return false;\n    };\n    const pairs = [];\n    if (fwd) for (const a of posts) for (const b of posts)\n      if (a.n.name !== b.n.name && a.d.key === b.d.key && reachNoLongWait(a.n.name, b.n.name)) pairs.push(a.n.name + ' → ' + b.n.name);\n    const loops = nodes.filter(n => n.type === 'n8n-nodes-base.splitInBatches');\n    const paced = n => {\n      if (n.executeOnce) return true;\n      const bt = ((n.parameters || {}).options || {}).batching;\n      if (bt && bt.batch && Number(bt.batch.batchSize) === 1 && Number(bt.batch.batchInterval) >= 1000) return true;\n      return loops.some(L => { const body = reach(L.name, fwd, (L.typeVersion || 1) >= 3 ? 1 : 0, Object.keys(byName)); return body.has(n.name) && [...body].some(x => byName[x] && byName[x].type === 'n8n-nodes-base.wait' && waitSecs(byName[x]) >= 1); });\n    };\n    // Click- or webhook-started workflows answer one person per run, so DM spacing only applies to scheduled or manual ones.\n    const trig = nodes.filter(n => isTrigger(n) || shortType(n.type) === 'webhook');\n    const eventOnly = trig.length && trig.every(n => /webhook|slackTrigger|executeWorkflowTrigger|formTrigger|whatsAppTrigger|chatTrigger/i.test(n.type));\n    const dms = eventOnly ? [] : posts.filter(x => x.d.dm && x.d.perItem && !paced(x.n)).map(x => x.n.name + ' (DMs not 1 second apart)');\n    const all15 = [...new Set([...pairs, ...dms])];\n    if (all15.length) add('r15:' + w.id, 15, lkAll(w) + ' → ' + all15.map(x => '*' + esc(x) + '*').join(', '));\n  }\n}\n\n// Rule 6: a login reconnected or new since it was last confirmed as a company account.\nfor (const [id, users] of Object.entries(usedCreds)) {\n  const c = creds[id];\n  if (!c || c.id === 'YOUR_N8N_ID') continue;\n  const key = `login:${id}`;  // per login: OAuth logins refresh tokens constantly, so updatedAt is not a reconnect signal\n  const conf = sd.confirm[key];\n  // A login made from a person's own Slack token (slackOAuth2Api) is personal by its type: never ask to confirm it.\n  if (c.type === 'slackOAuth2Api')\n    add(`personal:${key}`, '6p', `*PERSONAL* \"${esc(c.name)}\", a person's own Slack token (slackOAuth2Api), so personal by its type. Reconnect it as automation@ or a company bot. Used by ${plural(users.size, 'workflow')}`);\n  else if (conf && /personal/i.test(conf.result || ''))\n    add(`personal:${key}`, '6p', `*PERSONAL* \"${esc(c.name)}\", confirmed by ${conf.by} on ${String(conf.at).slice(0, 10)}. Reconnect it as automation@ or a company bot. Used by ${plural(users.size, 'workflow')}`);\n  else if (!conf)\n    add(key, 6, `\"${c.name}\" (${c.type}, used by ${plural(users.size, 'workflow')}). Check ID \\`${key}\\``, true);\n}\n\n// Rule 7: people who have left.\nconst slackItems = $('Get Slack users').all().map(i => i.json);\nconst slackErr = slackItems.length === 1 && slackItems[0].error;\nif (slackErr || !slackItems.length) {\n  couldNot.push(`departed people (Slack user list unavailable: ${String(slackErr || 'empty').slice(0, 120)})`);\n} else {\n  const goneIds = new Set(slackItems.filter(u => u.deleted).map(u => u.id));\n  const goneEmails = new Set(slackItems.filter(u => u.deleted && u.profile?.email).map(u => u.profile.email.toLowerCase()));\n  const goneName = {};\n  for (const u of slackItems) if (u.deleted) goneName[u.id] = u.real_name || u.name;\n  const groups = {};\n  for (const w of workflows) {\n    const ids = [...new Set((JSON.stringify(w.nodes || []).match(/\\bU0[A-Z0-9]{8,10}\\b/g) || []).filter(x => goneIds.has(x)))].sort();\n    if (!ids.length) continue;\n    const sig = ids.join(',');\n    (groups[sig] = groups[sig] || { ids, wfs: [] }).wfs.push(w);\n  }\n  for (const [sig, g] of Object.entries(groups))\n    add(`r7s:${g.wfs.map(w => w.id).sort().join('+')}:${sig.length}`, 7, `${g.wfs.map(link).join(', ')} still list ${g.ids.length} ${g.ids.length === 1 ? 'person' : 'people'} who left: ${g.ids.map(u => esc(goneName[u] || u)).join(', ')}. Fix: remove them from the workflow's people list`);\n  const keysBy = {};\n  for (const k of D.keys || []) (keysBy[k.userId] = keysBy[k.userId] || []).push(k.label);\n  for (const u of D.users || []) {\n    const gone = u.disabled || goneEmails.has(String(u.email || '').toLowerCase());\n    if (!gone) continue;\n    if (!u.disabled)\n      add(`r7u:${u.id}`, 7, `n8n account *${esc(u.email)}* still enabled. Fix: Settings → Users → disable it`);\n    if (keysBy[u.id])\n      add(`r7k:${u.id}`, 7, `n8n API key(s) of *${esc(u.email)}* still live (${esc(keysBy[u.id].join(', '))}). Fix: delete them`);\n  }\n}\n\n// ---------- escalation and messages ----------\n// One top-level post per day: the date, counts by urgency, who's tagged.\n// Every detail, fix step and Check ID goes in the thread under it.\nfor (const k of Object.keys(sd.firstSeen)) if (!findings.some(f => f.key === k)) delete sd.firstSeen[k];\n\nconst out = [];\n// Idempotent: a scheduled run posts once per day, whatever fires it.\nif ($execution.mode === 'trigger' && sd.lastPostedDay === today) return [];\n\nconst RULE_NAME = {1: 'No failure alert', 2: 'Keeps every successful run', 3: 'Not in the company space', 4: 'Slack step posts as a person',\n  5: 'Login owned by a person, not the company', '5x': 'Step points at a deleted login', 6: 'Login not yet confirmed as a company account',\n  '6p': 'Login confirmed personal', 7: 'People who left', 9: 'Read steps with no retry', 10: 'Rarely-run workflow not test-posted since its last change',\n  11: 'Slack message with typed bullets', 12: 'Trello writes not paced', 13: 'Write step hides its errors', 14: 'Person named without an @-tag', 15: 'Slack posts back to back'};\nconst SHORT = {1: ['workflow with no failure alert', 'workflows with no failure alert'], 2: ['workflow keeping every run', 'workflows keeping every run'],\n  3: ['workflow outside the company space', 'workflows outside the company space'], 4: ['Slack step posting as a person', 'Slack steps posting as a person'],\n  5: ['login owned by a person', 'logins owned by a person'], '5x': ['step on a deleted login', 'steps on a deleted login'],\n  6: ['login to confirm', 'logins to confirm'], '6p': ['login confirmed personal', 'logins confirmed personal'],\n  7: ['list with people who left', 'lists with people who left'], 9: ['workflow with no retry', 'workflows with no retry'], 10: ['test post due', 'test posts due'],\n  11: ['workflow with typed bullets', 'workflows with typed bullets'], 12: ['workflow with unpaced Trello writes', 'workflows with unpaced Trello writes'],\n  13: ['workflow hiding write errors', 'workflows hiding write errors'], 14: ['workflow naming a person without an @-tag', 'workflows naming a person without an @-tag'], 15: ['workflow posting to Slack back to back', 'workflows posting to Slack back to back']};\nconst short = (r, n) => `${n} ${SHORT[r][n === 1 ? 0 : 1]}`;\nconst RULE_FIX = {\n  1: 'Fix: ⋯ → Settings → Error workflow = *Ops — Error Alert* → Save.',\n  2: 'Fix: ⋯ → Settings → Save successful production executions = *Do not save* → Save.',\n  3: 'Fix: ⋯ → Move to *Ops Acme*, then re-publish.',\n  4: 'Fix: switch the step to a company bot login (Slack API, bot token).',\n  5: 'Fix: recreate the login in Ops Acme as a company login and switch the step to it.',\n  '5x': 'Fix: switch the step to an existing company login, or remove the step. Until then it fails every time it runs.',\n  6: `Do: run one harmless step with the login and read who it acted as (the \"from\" on a test email, the author of a test comment). Record it in <${FORM}|the confirmation form> with the Check ID; several IDs can go in one form, comma-separated.`,\n  '6p': 'Fix: reconnect it as automation@ or a company bot, then switch every step to it.',\n  7: 'Each line says what to do.',\n  9: 'Fix: open each read step → Settings → *Retry On Fail* on (3 tries, 5 s apart). Never on a step that sends or writes. The number is how many read steps need it.',\n  10: `Do: run it once by hand with a test input, check the message lands, then record it in <${FORM}|the confirmation form> with the Check ID.`,\n  11: 'Fix: build the list as Slack rich-text list blocks (real bullets), not bullet characters typed into the text.',\n  12: 'Fix: send Trello writes one at a time, at least 1 second apart: Loop Over Items (batch size 1) with a Wait of 1 second or more, or the HTTP step batching set to 1 item every 1000 ms.',\n  13: 'Fix: add a step after it that fails the run when any item failed, so Ops — Error Alert fires. Or set the step back to stop on error.',\n  14: 'Fix: write every person in a Slack message as a real @-tag (<@USERID>), never as a plain name, every time they are named.',\n  15: 'Fix: when the bot posts twice in the same thread, channel or DM with nothing in between, put a Wait of 7 minutes or more between the posts, so Slack shows each as a new message. A person replying or clicking in between counts as a break. DMs to different people go one at a time, at least 1 second apart (Loop Over Items with a Wait, or HTTP batching 1 item every 1000 ms).'};\n// Urgency: what breaks now, what's an ownership or security gap, what needs a person to confirm, what's hardening.\nconst TIERS = [\n  {id: 'red', icon: ':red_circle:', name: 'Fix today', why: 'breaks a run or leaks to a person', rules: ['5x', '6p']},\n  {id: 'orange', icon: ':large_orange_circle:', name: 'Fix this week', why: 'ownership and access gaps', rules: [1, 3, 4, 5, 7, 12, 13, 14, 15]},\n  {id: 'yellow', icon: ':large_yellow_circle:', name: 'Confirm', why: 'a person checks and records it in the form', rules: [6, 10]},\n  {id: 'white', icon: ':white_circle:', name: 'Hardening backlog', why: 'work through steadily', rules: [9, 2, 11]}];\nconst tierOf = r => TIERS.find(t => t.rules.some(x => String(x) === String(r)));\n\nconst ist = new Date(now.getTime() + 5.5 * 3600000);\nconst dateLabel = ist.toLocaleDateString('en-GB', {weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC'});\nconst TITLE = `n8n standards daily audit · ${dateLabel}`;\nconst curKeys = findings.map(f => f.key);\n\nconst EXPLAINER = [\n  ':information_source: *What this audit is*', '',\n  'It runs every day at 09:30 IST and checks every live n8n workflow against our standard:', '',\n  '• A failure alert is on',\n  '• It lives in the company space and uses only company logins',\n  '• It never posts to Slack as a person',\n  '• No one who has left is still in it',\n  '• Steps that read or look something up retry on a blip',\n  '• Rarely-run workflows have a test post after any change', '',\n  \"Each item stays here until it's fixed or confirmed.\",\n  `:memo: *Confirm in <${FORM}|the confirmation form>.*`, '',\n  'Real run failures are posted separately, as they happen.'].join('\\n');\n\nfunction chunks(lines, tail) {\n  // Split into Slack-sized replies; the tail (escalation block + tags) always ends the last one.\n  const out = []; let buf = '';\n  for (const l of lines) {\n    if (buf && (buf + '\\n' + l).length > 3400) { out.push(buf); buf = '_(continued)_'; }\n    buf += (buf ? '\\n' : '') + l;\n  }\n  if (tail) {\n    if ((buf + '\\n\\n' + tail).length > 3900) { out.push(buf); buf = '_(continued)_'; }\n    buf += '\\n\\n' + tail;\n  }\n  if (buf) out.push(buf);\n  return out;\n}\n\nif (findings.length || couldNot.length) {\n  sd.cleanStreak = 0;\n  const maxAge = Math.max(0, ...findings.map(f => f.age));\n  const byRule = {};\n  for (const f of findings) (byRule[f.rule] = byRule[f.rule] || []).push(f);\n  const tierLines = [];\n  const replies = [EXPLAINER];\n  for (const t of TIERS) {\n    const rs = t.rules.map(String).filter(r => byRule[r]);\n    if (!rs.length) continue;\n    const items = rs.flatMap(r => byRule[r]);\n    tierLines.push(`${t.icon} *${t.name} (${items.length}):* ${rs.map(r => short(r, byRule[r].length)).join(' · ')}`);\n    const body = [`${t.icon} *${t.name}* · ${t.why}`];\n    for (const r of rs) {\n      body.push('', `*${RULE_NAME[r]}* (${byRule[r].length})`, RULE_FIX[r]);\n      for (const f of byRule[r]) body.push(`• ${f.text}${f.age ? ` _(open ${plural(f.age, 'day')})_` : ''}`);\n    }\n    // Escalation is per item: Coordinator from day 3, Founder from day 5, on the items that aged.\n    const aged = items.filter(f => f.age >= 3);\n    let tags = OPERATOR;\n    let tail = '';\n    if (aged.length) {\n      tail = ':alarm_clock: *Open too long*\\n' + aged.map(f => `• ${RULE_NAME[f.rule]}: ${f.text.split('. Check ID')[0]} · *${plural(f.age, 'day')}*`).join('\\n') + '\\n\\n';\n      tags += ' ' + COORDINATOR;\n      if (aged.some(f => f.age >= 5)) tags += ' ' + FOUNDER;\n    }\n    replies.push(...chunks(body, tail + tags));\n  }\n  if (couldNot.length) replies.push(...chunks([':grey_question: *Could not check*', ...couldNot.map(c => `• ${esc(c)}`)], OPERATOR));\n  const top = [`:clipboard: *${TITLE}*`, '',\n    'The daily check that every live n8n workflow is built to our standard.',\n    '_It is not a failure alert._', '',\n    `${workflows.length} live workflows checked · *${findings.length} open*`,\n    ...tierLines];\n  if (couldNot.length) top.push(`:grey_question: *Could not check (${couldNot.length})*`);\n  top.push('', 'Fix steps and Check IDs are in the thread :thread:', 'Items repeat daily until fixed or confirmed.', '',\n    `*The oldest has been open ${plural(maxAge, 'day')}.*`);\n  out.push({ json: { kind: 'top', channel: ALERTS, text: top.join('\\n') } });\n  for (const r of replies) out.push({ json: { kind: 'reply', channel: ALERTS, text: r } });\n  sd.lastPostedDay = today;\n} else {\n  if (sd.lastCleanDay !== today) sd.cleanStreak = (sd.lastCleanDay ? (sd.cleanStreak || 0) : 0) + 1;\n  sd.lastCleanDay = today;\n  const streak = sd.cleanStreak || 1;\n  const line = streak === 1\n    ? ':checkered_flag: First clean day. Every workflow is built to standard.'\n    : `Clean streak: *${plural(streak, 'day')}* :fire:`;\n  out.push({ json: { kind: 'top', channel: ALERTS, text: [`:white_check_mark: *${TITLE}*`, '',\n    `All ${workflows.length} live workflows meet the standard :dart:`, line, '',\n    '_Next check: tomorrow, 09:30 IST_'].join('\\n') } });\n  sd.lastPostedDay = today;\n}\n// Switched-off workflows: always the last thread message. One drops off once it is archived or turned on.\n{\n  sd.offSeen = sd.offSeen || {};\n  const off = allWfs.filter(w => !w.active && w.id !== AUDIT_ID);\n  const offIds = new Set(off.map(w => w.id));\n  for (const id of Object.keys(sd.offSeen)) if (!offIds.has(id)) delete sd.offSeen[id];\n  for (const w of off) if (!sd.offSeen[w.id]) sd.offSeen[w.id] = today;\n  if (off.length && out.some(o => o.json.kind === 'top' && o.json.channel === ALERTS)) {\n    const ageOf = w => Math.max(0, Math.floor((now - new Date(w.lastRun || sd.offSeen[w.id])) / 86400000));\n    const byOwner = {};\n    const ownerOf = w => String(w.project || 'Unknown owner').replace(/\\s*<[^>]*>\\s*$/, '').trim() || 'Unknown owner';\n    for (const w of off) (byOwner[ownerOf(w)] = byOwner[ownerOf(w)] || []).push(w);\n    const body = [':zzz: *Switched-off workflows (' + off.length + ')*',\n      'For each one, reply here with *clean up*, *turn on*, or *fix and turn on*. It drops off this list once it is archived or turned on.'];\n    for (const [owner, ws] of Object.entries(byOwner).sort((a, b) => b[1].length - a[1].length)) {\n      const oe = ((/<([^>]+)>/.exec(ws[0].project || '') || [])[1] || '').toLowerCase();\n      body.push('', (slackIdByEmail[oe] ? '<@' + slackIdByEmail[oe] + '>' : '*' + esc(owner) + '*') + ' (' + ws.length + ')');\n      for (const w of ws.sort((a, b) => ageOf(b) - ageOf(a)))\n        body.push('• ' + link(w) + ' · ' + plural(ageOf(w), 'day') + (/\\bCRUD\\b/i.test(w.name) ? ' · CRUD' : '') + (w.lastRun ? ' since it last ran' : ' (no run on record, counted from ' + sd.offSeen[w.id] + ')'));\n    }\n    // Slack caps a message's rich text, so a long list runs over several messages; the tags end the last one.\n    const crudN = off.filter(w => /\\bCRUD\\b/i.test(w.name)).length;\n    const offTags = COORDINATOR + ' Acme (' + (off.length - crudN) + ')' + (crudN ? ' · ' + PRIYA + ' CRUD (' + crudN + ')' : '');\n    for (const t of chunks(body, offTags)) out.push({ json: { kind: 'reply', channel: ALERTS, text: t } });\n  }\n}\nsd.lastKeys = curKeys;\n\n// ---------- monthly improvement prompt (first Monday of the month) ----------\nif (ist.getUTCDay() === 1 && ist.getUTCDate() <= 7 && sd.lastMonthly !== today) {\n  sd.lastMonthly = today;\n  const log = (D.failures && D.failures.failures) || [];\n  const since = new Date(now.getTime() - 35 * 86400000);\n  const recent = log.filter(f => new Date(f.at) >= since);\n  const open = recent.filter(f => !sd.confirm[f.id]);\n  const body = [`Monthly n8n audit review. ${recent.length} workflow failure(s) in the last month, ${open.length} without a rule decision yet.`,\n    ...open.slice(0, 25).map(f => `• ${String(f.at).slice(0, 10)} ${f.workflow} → ${f.node}: ${f.error} (Check ID ${f.id})`),\n    '', 'For each one: name the audit rule that now catches it, or why no rule can. Reply in a Claude session with \"improve the audit\" to review and add rules.'];\n  out.push({ json: { kind: 'top', channel: FOUNDER_ID, text: ':memo: ' + body.join('\\n') } });\n  out.push({ json: { email: FOUNDER_EMAIL, subject: 'Monthly n8n audit review', text: body.join('\\n') } });\n}\n\n// Every Slack message goes out as rich text: real lists, no typed bullets.\nfor (const o of out) if (o.json && o.json.channel && o.json.text) o.json.blocks = toBlocks(o.json.text);\n\nreturn out;\n"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Run the audit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "00000000-0000-0000-0000-000000000000",
+              "leftValue": "={{ $json.email }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Email or Slack?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.email }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.text }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Email the Founder",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1104,
+        -96
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $json.channel, text: $json.text, blocks: $json.blocks, unfurl_links: false, unfurl_media: false }) }}",
+        "options": {}
+      },
+      "id": "YOUR_GOOGLE_FILE_ID",
+      "name": "Post to Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1328,
+        112
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Thread the details under today's top-level audit post.\nconst top = $input.all().map(i => i.json).find(j => j.channel === 'C_CHANNEL_ID' && j.ts);\nif (!top) return [];\nreturn $('Run the audit').all().filter(i => i.json.kind === 'reply')\n  .map(i => ({ json: { channel: i.json.channel, text: i.json.text, blocks: i.json.blocks, thread_ts: top.ts } }));\n"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Thread the details",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $json.channel, text: $json.text, blocks: $json.blocks, thread_ts: $json.thread_ts, unfurl_links: false, unfurl_media: false }) }}",
+        "options": {}
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Post details in thread",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2208,
+        -64
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Slack answers HTTP 200 even when it refuses a message; fail loudly so Ops — Error Alert fires.\nfor (const i of $input.all()) if (!i.json.ok) throw new Error('Slack refused the post: ' + (i.json.error || 'unknown'));\nreturn $input.all();\n"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Check top post",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1552,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "One reply at a time",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1984,
+        -64
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 7,
+        "unit": "minutes"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Wait 7 minutes",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2432,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Slack answers HTTP 200 even when it refuses a message; fail loudly so Ops — Error Alert fires.\nfor (const i of $input.all()) if (!i.json.ok) throw new Error('Slack refused the post: ' + (i.json.error || 'unknown'));\nreturn $input.all();\n"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Check thread posts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2208,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "00000000-0000-0000-0000-000000000000",
+              "leftValue": "={{ $json.kind }}",
+              "rightValue": "top",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Top-level posts only",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        1104,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "formTitle": "Confirm an n8n audit check",
+        "formDescription": "Paste the Check ID from the audit post in #n8n-alerts, pick the result, and add your name.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Check ID",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Result",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Company login confirmed"
+                  },
+                  {
+                    "option": "Personal login found"
+                  },
+                  {
+                    "option": "Test post confirmed"
+                  },
+                  {
+                    "option": "Failure covered by a rule"
+                  },
+                  {
+                    "option": "No rule possible"
+                  }
+                ]
+              },
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Your name",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Note",
+              "fieldType": "textarea"
+            }
+          ]
+        },
+        "options": {
+          "path": "n8n-audit-confirm"
+        }
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Confirmation form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ===== Ops — n8n Standards Audit : \"Record the confirmation\" =====\n// Called by the confirmation form. Records the result against each Check ID\n// (comma-separated IDs allowed) so the daily audit stops asking.\nconst sd = $getWorkflowStaticData('global');\nsd.confirm = sd.confirm || {};\nconst f = $input.first().json;\nconst ids = String(f['Check ID'] || '').split(/[,\\s]+/).map(s => s.trim()).filter(Boolean);\nconst result = String(f['Result'] || '');\nconst by = String(f['Your name'] || '').trim();\nconst note = String(f['Note'] || '').trim();\nconst at = new Date().toISOString();\nconst recorded = [];\nfor (const id of ids) {\n  if (!/^(login|test|fail):/.test(id)) continue;\n  sd.confirm[id] = { result, by, note, at };\n  recorded.push(id);\n}\nreturn [{ json: { recorded: recorded.length, ids: recorded, result, by } }];\n"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Record the confirmation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        304
+      ]
+    }
+  ],
+  "connections": {
+    "Daily 09:30 IST": {
+      "main": [
+        [
+          {
+            "node": "Read n8n state",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read n8n state": {
+      "main": [
+        [
+          {
+            "node": "Get Slack users",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Slack users": {
+      "main": [
+        [
+          {
+            "node": "Run the audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run the audit": {
+      "main": [
+        [
+          {
+            "node": "Email or Slack?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email or Slack?": {
+      "main": [
+        [
+          {
+            "node": "Email the Founder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Top-level posts only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Top-level posts only": {
+      "main": [
+        [
+          {
+            "node": "Post to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to Slack": {
+      "main": [
+        [
+          {
+            "node": "Check top post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check top post": {
+      "main": [
+        [
+          {
+            "node": "Thread the details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post details in thread": {
+      "main": [
+        [
+          {
+            "node": "Check thread posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Thread the details": {
+      "main": [
+        [
+          {
+            "node": "One reply at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One reply at a time": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Post details in thread",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check thread posts": {
+      "main": [
+        [
+          {
+            "node": "Wait 7 minutes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirmation form": {
+      "main": [
+        [
+          {
+            "node": "Record the confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 7 minutes": {
+      "main": [
+        [
+          {
+            "node": "One reply at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {},
+  "tags": []
+}
