@@ -1,0 +1,538 @@
+{
+  "name": "AI Calling Agent — Tools",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Acme AI Calling Agent: Tools (XDEP-2)\nThe Retell agent calls this webhook mid-call for its 4 tools. Each tool's URL in Retell:\n`<n8n>/webhook/acme-agent-tools?tool=<tool name>&k=<AGENT_SECRET>`\nTools: send_booking_link · send_registration_link · log_call_outcome · mark_do_not_contact\nThe lead is found in `geo_wa_state` by `lead_id`; replies go to the lead's existing Slack thread.\nSettings (add rows to `geo_wa_settings`): AGENT_SECRET, AGENT_DRY_RUN (default true), AGENT_BOOKING_LINK, AGENT_REGISTRATION_LINK, optional AGENT_TPL_BOOKING / AGENT_TPL_REGISTRATION.\nWhatsApp text only goes inside the 24h window; outside it, a template if one is set, otherwise email + a Slack flag.\nDo-not-contact always applies, even in dry run.",
+        "height": 380,
+        "width": 560
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "README",
+      "position": [
+        -656,
+        -480
+      ],
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "acme-agent-tools",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Agent Webhook",
+      "position": [
+        0,
+        0
+      ],
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "returnAll": true
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Load Settings",
+      "position": [
+        224,
+        0
+      ],
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "returnAll": true
+      },
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Load State",
+      "position": [
+        448,
+        0
+      ],
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1
+    },
+    {
+      "parameters": {
+        "jsCode": "// Agent Tools: one call from the Retell calling agent -> what to send. Tools: send_booking_link, send_registration_link,\n// log_call_outcome, mark_do_not_contact. The tool name comes from ?tool= on the URL (or the body's \"name\"); the lead from lead_id.\nconst NOW = Date.now();\nconst str = v => (v === null || v === undefined) ? '' : String(v);\nconst isTrue = v => v === true || v === 'true' || v === 1 || v === '1';\nconst n0 = v => { const x = Number(v); return isNaN(x) ? 0 : x; };\n\n// Settings: the same geo_wa_settings table (key / value rows). Agent keys start with AGENT_.\nconst c = {}; for (const i of $('Load Settings').all()) { const j = i.json || {}; if (j.key) c[str(j.key).trim()] = str(j.value).trim(); }\nconst s = (k, d) => (c[k] !== undefined && c[k] !== '') ? c[k] : d;\nconst cfg = {\n  SECRET: s('AGENT_SECRET', ''),\n  DRY: /^(true|yes|1|on)$/i.test(s('AGENT_DRY_RUN', 'true')),\n  BOOKING_LINK: s('AGENT_BOOKING_LINK', ''),\n  BOOKING_MODE: s('AGENT_BOOKING_MODE', 'link').toLowerCase(), // link = old calendar link (default) | picker = WhatsApp `call` time list (card 13)\n  REGISTRATION_LINK: s('AGENT_REGISTRATION_LINK', ''),\n  TPL_BOOKING: s('AGENT_TPL_BOOKING', ''),            // optional approved template for the booking link outside the 24h window\n  TPL_REGISTRATION: s('AGENT_TPL_REGISTRATION', ''),  // optional approved template for the registration form outside the window\n  TEMPLATE_LANG: s('TEMPLATE_LANG', 'en'),\n  WA_PHONE_NUMBER_ID: s('WA_PHONE_NUMBER_ID', 'YOUR_WA_PHONE_NUMBER_ID'),\n  SLACK_CHANNEL: s('SLACK_CHANNEL', 'C_CHANNEL_ID'),\n};\n\nconst req = $('Agent Webhook').first().json || {};\nconst q = req.query || {}, body = req.body || {};\nconst args = (body.args && typeof body.args === 'object') ? body.args : body;\nconst tool = str(q.tool || body.name).trim();\nconst dyn = (body.call && body.call.retell_llm_dynamic_variables) || {};\nconst leadId = str(args.lead_id || dyn.lead_id).trim();\nconst callId = str((body.call && body.call.call_id) || '');\n\nconst out = [];\nconst reply = (status, result) => out.push({ json: { op: 'reply', status, result } });\nconst slack = (channel, thread_ts, text) => out.push({ json: { op: 'slack', channel, thread_ts: str(thread_ts), text } });\n\n// 1. Only Retell may call: the secret on the URL (?k=...) must match AGENT_SECRET. No secret set = nothing runs.\nif (!cfg.SECRET || str(q.k) !== cfg.SECRET) { reply(401, 'Not authorised.'); return out; }\nconst TOOLS = ['send_booking_link', 'send_registration_link', 'log_call_outcome', 'mark_do_not_contact'];\nif (!TOOLS.includes(tool)) { reply(400, 'Unknown tool.'); return out; }\n\n// 2. Find the lead in geo_wa_state by lead_id (also checks lead_ids, for a lead who submitted twice).\nlet lead = null;\nfor (const i of $('Load State').all()) {\n  const j = i.json || {}; if (!j.phone) continue;\n  const ids = [str(j.lead_id)].concat(str(j.lead_ids).split(',')).map(x => x.trim()).filter(Boolean);\n  if (leadId && ids.includes(leadId)) { lead = j; break; }\n}\nif (!lead) {\n  slack(cfg.SLACK_CHANNEL, '', `⚠️ *AI calling agent:* \\`${tool}\\` for lead_id \\`${leadId || '(empty)'}\\` but no lead has that id in geo_wa_state. Nothing was sent.${callId ? ' Call: ' + callId : ''}`);\n  reply(200, \"I couldn't find this lead's details. Tell the lead the team will follow up with them shortly.\");\n  return out;\n}\n\nconst phone = str(lead.phone), email = str(lead.email).trim(), first = str(lead.first_name) || 'there';\n// Card 13 testing: the real sends and the booking picker work ONLY for numbers in AGENT_TEST_NUMBERS. Every other lead keeps the old behaviour (dry run per AGENT_DRY_RUN, calendar link).\nconst isTest = str(c.AGENT_TEST_NUMBERS).split(',').map(x => x.replace(/\\D/g, '')).filter(x => x.length >= 8).includes(phone.replace(/\\D/g, ''));\nif (isTest) cfg.DRY = false; else cfg.BOOKING_MODE = 'link';\nconst ch = str(lead.channel) || cfg.SLACK_CHANNEL, ts = str(lead.thread_ts);\nconst who = lead.assigned_slack ? `<@${lead.assigned_slack}>` : (lead.assigned_owner || 'Closer');\nconst dry = cfg.DRY ? ' _(dry run: nothing was sent)_' : '';\nconst windowOpen = n0(lead.window_expires_at) > NOW;\nconst url = `https://graph.facebook.com/v22.0/${cfg.WA_PHONE_NUMBER_ID}/messages`;\n\nfunction waSend(text, link, tpl) {\n  if (isTrue(lead.opted_out)) return 'opted_out';\n  if (windowOpen) {\n    out.push({ json: { op: 'wa', dry: cfg.DRY, url, payload: { messaging_product: 'whatsapp', recipient_type: 'individual', to: phone, type: 'text', text: { body: text, preview_url: true } } } });\n    return 'text';\n  }\n  if (tpl) {\n    out.push({ json: { op: 'wa', dry: cfg.DRY, url, payload: { messaging_product: 'whatsapp', recipient_type: 'individual', to: phone, type: 'template',\n      template: { name: tpl, language: { code: cfg.TEMPLATE_LANG }, components: [{ type: 'body', parameters: [{ type: 'text', text: first }, { type: 'text', text: link }] }] } } } });\n    return 'template';\n  }\n  return 'window_closed';\n}\nfunction mail(subject, text) {\n  if (!email || isTrue(lead.opted_out)) return false;\n  out.push({ json: { op: 'email', dry: cfg.DRY, to: email, subject, text } });\n  return true;\n}\nconst waNote = r => r === 'text' ? 'WhatsApp ✅' : r === 'template' ? 'WhatsApp ✅ (template)' : r === 'opted_out' ? 'WhatsApp ✋ (opted out)' : 'WhatsApp ❌ (24h window closed, no template set)';\n\nif (tool === 'send_booking_link' && cfg.BOOKING_MODE === 'picker') {\n  // Card 13: hand over to the WhatsApp `call` flow (Call Requests): time list -> tap -> Claim -> invite. No calendar link, no email.\n  if (isTrue(lead.opted_out)) {\n    slack(ch, ts, `⚠️ *AI call:* the lead asked for a person, but they are opted out, so nothing was sent. ${who}`);\n    reply(200, 'Tell the lead the team will reach out to them directly.');\n  } else if (!windowOpen) {\n    slack(ch, ts, `📅 *AI call: the lead wants a person, but the WhatsApp 24h window is closed, so no time list could be sent.* ${who}, please contact them (type \\`call\\` once they reply).`);\n    reply(200, 'Tell the lead someone from the team will reach out to them directly to set a time.');\n  } else {\n    if (!cfg.DRY) out.push({ json: { op: 'call', src: 'keyword', phone, channel: ch, threadTs: ts, poster: '', keywordTs: '' } });\n    slack(ch, ts, `📅 *AI call: the lead wants a person.* A WhatsApp list of call times is going to them now; ${who}, watch for the Claim button.${dry}`);\n    reply(200, 'I have sent a WhatsApp message with a few times to pick from. Tell the lead to tap one, and someone from the team will confirm it.');\n  }\n}\nelse if (tool === 'send_booking_link') {\n  if (!cfg.BOOKING_LINK) { slack(ch, ts, `⚠️ *AI call:* the lead asked for a person, but AGENT_BOOKING_LINK isn't set, so no link went out. ${who}, please contact them.`); reply(200, 'The booking link is not available right now. Tell the lead someone from the team will reach out to them directly.'); return out; }\n  const link = cfg.BOOKING_LINK;\n  const w = waSend(`Hi ${first}, thanks for the chat! Here's the link to pick a time with our team: ${link}`, link, cfg.TPL_BOOKING);\n  const m = mail('Pick a time with the Acme team', `Hi ${first},\\n\\nThanks for speaking with us about the Training Program. Pick a time that suits you here:\\n${link}\\n\\nAcme`);\n  slack(ch, ts, `📅 *AI call: booking link sent.* ${who}, they want to talk to the team.\\n${waNote(w)} · Email ${m ? '✅' : '❌ (no email)'}${dry}`);\n  const where = [(w === 'text' || w === 'template') ? 'WhatsApp' : '', m ? 'email' : ''].filter(Boolean).join(' and ');\n  reply(200, where ? `Booking link sent to their ${where}.` : 'The link could not be sent. Tell the lead the team will reach out to them directly.');\n}\nelse if (tool === 'send_registration_link') {\n  if (!cfg.REGISTRATION_LINK) { slack(ch, ts, `⚠️ *AI call:* the lead is ready to join, but AGENT_REGISTRATION_LINK isn't set. ${who}, please send them the form.`); reply(200, 'The form is not available right now. Tell the lead the team will send it on WhatsApp shortly.'); return out; }\n  const link = cfg.REGISTRATION_LINK;\n  const w = waSend(`Hi ${first}, great talking to you! Here's the registration form, it takes about two minutes: ${link}\\nOnce it's in, your payment link comes in this chat.`, link, cfg.TPL_REGISTRATION);\n  let m = false;\n  if (w !== 'text' && w !== 'template') m = mail('Your Training Program registration form', `Hi ${first},\\n\\nHere's the registration form. It takes about two minutes:\\n${link}\\n\\nOnce it's in, your payment link follows on WhatsApp.\\n\\nAcme`);\n  slack(ch, ts, `📝 *AI call: ready to join, registration form sent.* ${who}\\n${waNote(w)}${m ? ' · sent by email instead ✅' : ''}${dry}`);\n  reply(200, (w === 'text' || w === 'template') ? 'Registration form sent to their WhatsApp.' : m ? 'WhatsApp is not available, so the form was sent to their email.' : 'The form could not be sent. Tell the lead the team will send it shortly.');\n}\nelse if (tool === 'log_call_outcome') {\n  const a = k => str(args[k]).trim();\n  const lines = [\n    `📞 *AI call summary*${callId ? ' · ' + callId : ''}`,\n    a('status') && `*Status:* ${a('status')}`,\n    a('goal') && `*Goal:* ${a('goal')}`,\n    a('questions') && `*Questions:* ${a('questions')}`,\n    a('objection') && `*Objection:* ${a('objection')}`,\n    a('discount_number') && `*Discount number:* ${a('discount_number')}`,\n    `*Outcome:* ${a('outcome') || '—'}`,\n    `*Next step for ${who}:* ${a('next_step') || '—'}`,\n  ].filter(Boolean);\n  // 11 Dec: Ava can log the same call several times. The first summary is posted; later ones for the same call_id edit that post (Remember Summary keeps its ts).\n  const sd = $getWorkflowStaticData('global'); sd.sum = sd.sum || {};\n  const prev = callId ? sd.sum[callId] : null;\n  out.push({ json: { op: 'slack', channel: ch, thread_ts: str(ts), text: lines.join('\\n'), sum_key: callId, update_ts: prev && prev.ts ? prev.ts : '' } });\n  reply(200, 'Logged.');\n}\nelse if (tool === 'mark_do_not_contact') {\n  // geo_wa_state: opted_out + closed. The opener / follow-up guard already skips these, so no template or nudge goes out again.\n  out.push({ json: { op: 'state', row: { phone, opted_out: true, status: 'closed', mode: 'none', next_action: '', next_due: 0, updated_at: NOW } } });\n  slack(ch, ts, `🛑 *AI call: do not contact.* The lead asked us to stop. Marked opted out and closed: no more calls, templates or nudges. ${who}`);\n  reply(200, 'Marked as do not contact.');\n}\nreturn out;\n"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Decide",
+      "position": [
+        672,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().filter(i => i.json.op === 'reply');"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Reply Ops",
+      "position": [
+        912,
+        -240
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ result: $json.result }) }}",
+        "options": {
+          "responseCode": "={{ $json.status }}"
+        }
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Respond to Agent",
+      "position": [
+        1120,
+        -240
+      ],
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().filter(i => i.json.op === 'wa' && !i.json.dry);"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "WhatsApp Ops",
+      "position": [
+        912,
+        -80
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "whatsAppApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.payload) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Send WhatsApp",
+      "position": [
+        1120,
+        -80
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().filter(i => i.json.op === 'email' && !i.json.dry);"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Email Ops",
+      "position": [
+        912,
+        80
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().filter(i => i.json.op === 'slack');"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Slack Ops",
+      "position": [
+        912,
+        240
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.update_ts ? 'https://slack.com/api/chat.update' : 'https://slack.com/api/chat.postMessage' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.update_ts ? { channel: $json.channel, ts: $json.update_ts, text: $json.text } : { channel: $json.channel, thread_ts: $json.thread_ts || undefined, text: $json.text, unfurl_links: false, unfurl_media: false }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Post Slack",
+      "position": [
+        1120,
+        240
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().filter(i => i.json.op === 'state').map(i => ({ json: i.json.row }));"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "State Ops",
+      "position": [
+        912,
+        400
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "phone",
+              "keyValue": "={{ $json.phone }}"
+            }
+          ]
+        },
+        "columns": {
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false,
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [],
+          "schema": [],
+          "value": {}
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Save State",
+      "position": [
+        1120,
+        400
+      ],
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "workflowInputs": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "to",
+              "id": "to",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "subject",
+              "id": "subject",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "text",
+              "id": "text",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "caller",
+              "id": "caller",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "value": {
+            "caller": "Acme AI Calling Agent — Tools (XDEP-2)",
+            "subject": "={{ $json.subject }}",
+            "text": "={{ $json.text }}",
+            "to": "={{ $json.to }}"
+          }
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Send Email",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1120,
+        80
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().filter(i => i.json.op === 'call');"
+      },
+      "id": "call_ops_agent",
+      "name": "Call Ops",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        912,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "run_call_requests_agent",
+      "name": "Run Call Requests",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1120,
+        560
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "remember_summary",
+      "name": "Remember Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        240
+      ],
+      "parameters": {
+        "jsCode": "// 11 Dec: remember the Slack ts of each call's first AI call summary, so later summaries for the same call edit it instead of posting again.\nconst sd = $getWorkflowStaticData('global'); sd.sum = sd.sum || {};\nconst NOW = Date.now();\nfor (const k of Object.keys(sd.sum)) if (NOW - Number(sd.sum[k].at || 0) > 3 * 86400000) delete sd.sum[k];\nconst src = $('Slack Ops').all();\n$input.all().forEach((it, i) => {\n  const s = src[i] && src[i].json;\n  const r = it.json || {};\n  if (s && s.sum_key && !s.update_ts && r.ok && r.ts) sd.sum[s.sum_key] = { ts: r.ts, at: NOW };\n});\nreturn $input.all();"
+      }
+    }
+  ],
+  "connections": {
+    "Agent Webhook": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Load Settings",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Decide": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Reply Ops",
+            "type": "main"
+          },
+          {
+            "index": 0,
+            "node": "WhatsApp Ops",
+            "type": "main"
+          },
+          {
+            "index": 0,
+            "node": "Email Ops",
+            "type": "main"
+          },
+          {
+            "index": 0,
+            "node": "Slack Ops",
+            "type": "main"
+          },
+          {
+            "index": 0,
+            "node": "State Ops",
+            "type": "main"
+          },
+          {
+            "node": "Call Ops",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Settings": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Load State",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Load State": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Decide",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Reply Ops": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Respond to Agent",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Slack Ops": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Post Slack",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "State Ops": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Save State",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "WhatsApp Ops": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Send WhatsApp",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Email Ops": {
+      "main": [
+        [
+          {
+            "node": "Send Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Ops": {
+      "main": [
+        [
+          {
+            "node": "Run Call Requests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Slack": {
+      "main": [
+        [
+          {
+            "node": "Remember Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {},
+  "tags": []
+}

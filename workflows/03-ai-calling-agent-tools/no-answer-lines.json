@@ -1,0 +1,258 @@
+{
+  "name": "AI Calling Agent — No-answer Lines",
+  "nodes": [
+    {
+      "id": "readme",
+      "name": "README",
+      "parameters": {
+        "content": "## Ava call results: no-answer lines (card 13)\nEvery 15 min: for each live call Ava placed in the last 36 h (table ai_call_attempts, mode on/...), asks Retell how it ended (GET /v2/get-call).\nIf nobody talked (no answer, busy, voicemail, failed), posts one line in the lead's Slack thread: what happened and when the next try is, or that it was the last try.\nAnswered calls are skipped: Ava's own \"AI call summary\" covers them.\nEach call is handled once (workflow static data). Added 9 Dec by the team, after the Teammate / Teammate / placeholder calls posted nothing.",
+        "height": 300,
+        "width": 520
+      },
+      "position": [
+        -460,
+        -360
+      ],
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1
+    },
+    {
+      "id": "sched",
+      "name": "Every 15 min",
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "position": [
+        0,
+        0
+      ],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2
+    },
+    {
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "id": "att",
+      "name": "Attempts",
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "operation": "get",
+        "returnAll": true
+      },
+      "position": [
+        220,
+        0
+      ],
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1
+    },
+    {
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "id": "st",
+      "name": "State",
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "operation": "get",
+        "returnAll": true
+      },
+      "position": [
+        440,
+        0
+      ],
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1
+    },
+    {
+      "id": "pick",
+      "name": "Pick Calls",
+      "parameters": {
+        "jsCode": "// Card 13 (9 Dec): find Ava's real calls from the last 36 h that have no result line in the lead's Slack thread yet.\nconst NOW = Date.now();\nconst sd = $getWorkflowStaticData('global');\nsd.done = sd.done || {};\nfor (const k of Object.keys(sd.done)) if (NOW - sd.done[k] > 7 * 86400000) delete sd.done[k]; // forget after 7 days\nconst state = {};\nfor (const i of $('State').all()) { const j = i.json || {}; if (j.phone) state[String(j.phone)] = j; }\nconst out = [];\nfor (const i of $('Attempts').all()) {\n  const a = i.json || {};\n  const id = String(a.retell_call_id || '');\n  if (!id || sd.done[id]) continue;\n  if (NOW - Number(a.called_at || 0) > 36 * 3600000) continue;\n  if (!/^on\\//.test(String(a.mode || ''))) continue; // live calls only, not test or dry\n  const s = state[String(a.phone)] || {};\n  if (!s.channel || !s.thread_ts) { sd.done[id] = NOW; continue; }\n  out.push({ json: { call_id: id, phone: String(a.phone), attempt_no: Number(a.attempt_no || 1), local_day: String(a.local_day || ''),\n    channel: s.channel, thread_ts: String(s.thread_ts), who: s.full_name || s.first_name || 'this lead' } });\n}\nreturn out;\n"
+      },
+      "position": [
+        660,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "get",
+      "name": "Get Call",
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 30000
+        },
+        "url": "={{ 'https://api.retellai.com/v2/get-call/' + $json.call_id }}"
+      },
+      "position": [
+        880,
+        0
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "lines",
+      "name": "Result Lines",
+      "parameters": {
+        "jsCode": "// One line in the lead's thread for every live call that ended without a conversation. Answered calls already get Ava's \"AI call summary\".\nconst NOW = Date.now();\nconst sd = $getWorkflowStaticData('global');\nsd.done = sd.done || {};\nconst MAXTRY = 2;\nconst NOT_CONNECTED = { dial_no_answer: 'no answer', dial_busy: 'line busy', dial_failed: 'call failed to connect', voicemail_reached: 'went to voicemail',\n  machine_detected: 'answering machine', invalid_destination: 'number not valid', user_declined: 'call declined', no_valid_payment: 'Retell billing problem' };\nconst nextDay = d => { // next calling day after local_day (Decide never calls on Sunday)\n  const t = new Date((d || new Date(NOW).toISOString().slice(0, 10)) + 'T12:00:00Z');\n  do { t.setUTCDate(t.getUTCDate() + 1); } while (t.getUTCDay() === 0);\n  return t.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });\n};\nconst out = [];\n$input.all().forEach((it, i) => {\n  let L; try { L = $('Pick Calls').itemMatching(i).json; } catch (e) { L = $('Pick Calls').all()[i].json; }\n  const r = it.json || {};\n  const st = String(r.call_status || '');\n  if (st !== 'ended' && st !== 'error' && st !== 'not_connected') return; // still ringing or unknown: try again next run\n  sd.done[L.call_id] = NOW;\n  const reason = String(r.disconnection_reason || '');\n  const dur = Number(r.duration_ms || 0);\n  const talked = Array.isArray(r.transcript_object) ? r.transcript_object.some(t => t.role === 'user') : /User:/i.test(String(r.transcript || ''));\n  let why = NOT_CONNECTED[reason] || (/^dial_|^error|^telephony/.test(reason) ? 'call did not connect (' + reason + ')' : '');\n  if (!why && st !== 'ended') why = 'call did not connect';\n  if (!why && !talked && dur < 15000) why = 'picked up but no one spoke';\n  if (!why) return; // a real conversation: Ava's own summary covers it\n  const next = L.attempt_no < MAXTRY ? `next try from ${nextDay(L.local_day)}.` : `that was try ${L.attempt_no} of ${MAXTRY}, so no more calls.`;\n  out.push({ json: { channel: L.channel, thread_ts: L.thread_ts, text: `:no_mobile_phones: *AI call: ${why}.* Ava called ${L.who} (+${L.phone}), try ${L.attempt_no} of ${MAXTRY}; ${next}` } });\n});\nreturn out;\n"
+      },
+      "position": [
+        1100,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "id": "post",
+      "name": "Post Slack",
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "jsonBody": "={{ JSON.stringify({ channel: $json.channel, thread_ts: $json.thread_ts, text: $json.text, unfurl_links: false, unfurl_media: false }) }}",
+        "method": "POST",
+        "nodeCredentialType": "slackApi",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 30000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "url": "https://slack.com/api/chat.postMessage"
+      },
+      "position": [
+        1320,
+        0
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "id": "fail",
+      "name": "Fail if Slack post failed",
+      "parameters": {
+        "jsCode": "const bad = $input.all().filter(i => i.json.ok === false || i.json.error);\nif (bad.length) throw new Error('Slack post failed: ' + bad.map(i => i.json.error || 'unknown').join(', '));\nreturn $input.all();"
+      },
+      "position": [
+        1540,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    }
+  ],
+  "connections": {
+    "Attempts": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "State",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Every 15 min": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Attempts",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Get Call": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Result Lines",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Pick Calls": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Get Call",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Post Slack": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Fail if Slack post failed",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Result Lines": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Post Slack",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "State": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Pick Calls",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {},
+  "tags": []
+}
