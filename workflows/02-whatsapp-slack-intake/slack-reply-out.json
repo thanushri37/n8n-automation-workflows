@@ -1,0 +1,2199 @@
+{
+  "name": "WhatsApp Intake — Slack Reply Out",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "slack-events",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wh_slack",
+      "name": "Slack Webhook",
+      "position": [
+        -48,
+        304
+      ],
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "v",
+              "leftValue": "={{ $json.body.type }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "url_verification"
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "id": "is_verify",
+      "name": "Is Verify?",
+      "position": [
+        208,
+        304
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.body.challenge }}",
+        "options": {}
+      },
+      "id": "resp_challenge",
+      "name": "Respond Challenge",
+      "position": [
+        448,
+        160
+      ],
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "ok",
+        "options": {}
+      },
+      "id": "resp_ok",
+      "name": "Respond OK",
+      "position": [
+        448,
+        448
+      ],
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5
+    },
+    {
+      "parameters": {
+        "jsCode": "const wh = $('Slack Webhook').first().json;\nlet ev = (wh.body && wh.body.event) || {};\nif (ev.type !== 'message') { return []; }\n// An edit that ADDS `reply:` to a person's thread message (khai//hariz, 20 Oct: posted without it, `reply:` added 27 s later)\n// is handled like a new `reply:` post. Every other edit is ignored, as before.\nlet EDIT = null;\nif (ev.subtype === 'message_changed') {\n  const nm = ev.message || {}, pm = ev.previous_message || {};\n  const hasReply = t => /^\\s*reply\\s*:\\s*/i.test(String(t || ''));\n  if (ev.channel !== 'C_CHANNEL_ID' || nm.bot_id || nm.subtype || !nm.user || !nm.ts || !nm.thread_ts || nm.thread_ts === nm.ts || hasReply(pm.text) || !hasReply(nm.text)) { return []; }\n  const editedAt = Number((nm.edited && nm.edited.ts) || ev.event_ts || ev.ts || 0);\n  EDIT = { late: editedAt - Number(nm.ts) > 600 }; // more than 10 minutes after it was posted\n  ev = Object.assign({}, nm, { channel: ev.channel });\n} else if (ev.subtype) { return []; }\nif (ev.channel !== 'C_CHANNEL_ID') { return []; }\nconst raw = ev.text || '';\n// Copilot replies: Claude posts from a person's Slack account and Slack adds a last line \"Sent using Claude\".\n// Remove that line and any blank lines directly above it. Nothing else in the text changes.\nconst CLAUDE_LINE = /^[\\s*_~`]*sent using\\s+(?:<[^|>]*\\|)?\\s*claude\\s*>?[\\s*_~`.]*$/i;\nfunction stripClaude(s) {\n  const lines = String(s).split('\\n');\n  let end = lines.length - 1;\n  while (end >= 0 && lines[end].trim() === '') end--;\n  if (end < 0 || !CLAUDE_LINE.test(lines[end])) return { text: s, stripped: false };\n  end--;\n  while (end >= 0 && lines[end].trim() === '') end--;\n  return { text: lines.slice(0, end + 1).join('\\n'), stripped: true };\n}\n// Slack's real copilot posts put the footer at the END OF THE SAME LINE (\"... last sentence. *Sent using* Claude\"), with the\n// footer also shown as a separate context block. When that block is there, remove the trailing footer text as well.\nconst FOOTER_BLOCK = (ev.blocks || []).some(b => b && b.type === 'context' && (b.elements || []).some(e => /sent using/i.test(String((e && e.text) || '')) && /claude/i.test(String((e && e.text) || ''))));\nlet st = stripClaude(raw);\nif (!st.stripped && FOOTER_BLOCK) { const t2 = String(raw).replace(/[ \\t]*[*_~]*\\s*sent using\\s*[*_~]*\\s+(?:<[^|>]*\\|)?\\s*[*_~]*claude[*_~]*\\s*>?[*_~.]*\\s*$/i, ''); if (t2 !== String(raw)) st = { text: t2.replace(/\\s+$/, ''), stripped: true }; }\n// Bot posts: ignored as today. A copilot reply (posted from a person's account, ends with the Claude line) is passed on\n// marked via_bot, and Send Decide only uses it when the new rules apply to that lead; otherwise it is ignored exactly as today.\nif (ev.bot_id && !(st.stripped && ev.user && ev.user !== 'U_USER_ID')) { return []; }\n// \"template\" keyword (26 Oct, Teammate): the word alone, posted by a person (or by Claude from a person's account, Claude line\n// removed above) in a lead thread, does what the Start Follow-up button does. Handed to the Follow-up by Template Keyword.\nconst KWORD = String(st.text).replace(/[*_~`.!]/g, '').trim().toLowerCase();\n// \"picked\" keyword (1 Nov, the team): the word alone = Pick this lead pressed by the poster. Handed to the Button Handler by\n// Picked Keyword. Slack retries are skipped so one post is one pick.\n// \"hold\" / \"unhold\" keywords (card 167, 16 Nov, the team): the word alone pauses / resumes automatic follow-ups for this lead.\n// Handed to the Follow-up by Template Keyword. Never sent to WhatsApp, and no \"Not sent: start with reply:\" note.\n// card 162 (19 Nov): `call 5pm tomorrow` = the team sets the call time (India time). Only when the text has a digit or a day word.\nconst CALLWHEN = /^\\s*call\\s+(?=.*(?:\\d|today|tomorrow|tmrw|\\bmon|\\btue|\\bwed|\\bthu|\\bfri|\\bsat|\\bsun|noon))(.{2,80})$/i.exec(String(st.text).replace(/[*_~`]/g, '').trim());\nif (KWORD === 'template' || KWORD === 'picked' || KWORD === 'hold' || KWORD === 'unhold' || KWORD === 'call' || CALLWHEN) { // card 162: 'call' starts WhatsApp call booking\n  if (EDIT || !ev.user || !ev.thread_ts || ev.thread_ts === ev.ts) { return []; }\n  // card 175 (20 Nov, the team): Slack retries are no longer skipped here. A `picked` posted while a `reply:` was sending was\n  // lost: its first delivery never ran and the retry was skipped. Now every delivery goes on, and 'Keyword Once?' ->\n  // 'Claim Keyword' -> 'First Keyword Post' (wa_send_claims, key kw:<channel>:<ts>) lets only the first one through.\n  return [{ json: { kind: CALLWHEN ? 'call' : KWORD, when: CALLWHEN ? String(CALLWHEN[1]).trim() : '', threadKey: ev.thread_ts, channel: ev.channel, poster: ev.user, posted_ts: ev.ts || '', key: ev.thread_ts + ':' + (ev.ts || ''), source: st.stripped ? 'copilot' : 'human', once_key: (CALLWHEN || KWORD !== 'template') ? 'kw:' + ev.channel + ':' + (ev.ts || '') : '' } }];\n}\nconst m = st.text.match(/^\\s*reply\\s*:\\s*/i);\n// Forgot `reply:` (28 Oct, the team): a person's post in a lead thread without `reply:` gets a short note in the thread, so an\n// answer meant for the lead doesn't sit in Slack. Not for: edits, Slack retries, bot posts, team notes (a post that @mentions\n// someone or starts with \"note:\"), or short updates like \"sent\" / \"done\" / \"ok\". Only lead threads get it (the thread must\n// have a WhatsApp number; Send Decide posts it).\nif (!m) {\n  const t = String(st.text || '').trim();\n  const retry = !!((wh.headers || {})['x-slack-retry-num']);\n  const words = t.split(/\\s+/).filter(Boolean).length;\n  const SHORT = /^(sent|done|ok|okay|noted|thanks|thank you|thx|called|emailed|mail sent|email sent|picked|will do|on it|yes|no)(?=[\\s.!,]|$)/i;\n  if (EDIT || retry || !t || !ev.user || !ev.thread_ts || ev.thread_ts === ev.ts || /<@[A-Z0-9]+(\\|[^>]*)?>|<!(channel|here)>/.test(t) || /^\\s*note\\s*:/i.test(t) || /^(\\s*(:[a-z0-9_+'-]+:|[☀-➿]|[\\uD83C-\\uDBFF][\\uDC00-\\uDFFF]))+\\s*$/i.test(t) || (words <= 4 && SHORT.test(t))) { return []; }\n  return [{ json: { kind: 'nudge', threadKey: ev.thread_ts, channel: ev.channel, poster: ev.user, posted_ts: ev.ts || '', key: ev.thread_ts + ':' + (ev.ts || ''), source: st.stripped ? 'copilot' : 'human' } }];\n}\nconst body = st.text.slice(m[0].length).trim();\nif (!body) { return []; }\nconst threadKey = ev.thread_ts || '';\nif (!threadKey) { return []; }\n// orig_text: exactly what today's Prep produces (nothing stripped), used whenever the new rules don't apply\nconst mo = raw.match(/^\\s*reply\\s*:\\s*/i);\nconst orig = mo ? raw.slice(mo[0].length).trim() : '';\nreturn [{ json: Object.assign({ threadKey: threadKey, text: body, orig_text: orig, via_bot: !!ev.bot_id, channel: ev.channel, poster: ev.user || '', posted_ts: ev.ts || '', key: threadKey + ':' + (ev.ts || Date.now()), source: st.stripped ? 'copilot' : 'human' }, EDIT ? { edited: true, late_edit: EDIT.late } : {}) }];\n"
+      },
+      "id": "prep",
+      "name": "Prep",
+      "position": [
+        688,
+        448
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_N8N_ID",
+          "mode": "id"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "thread_ts",
+              "keyValue": "={{ $json.threadKey }}"
+            }
+          ]
+        }
+      },
+      "alwaysOutputData": true,
+      "id": "find_phone",
+      "name": "Find Phone",
+      "position": [
+        912,
+        448
+      ],
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "p",
+              "leftValue": "={{ $json.phone }}",
+              "operator": {
+                "operation": "notEmpty",
+                "singleValue": true,
+                "type": "string"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "id": "have_phone",
+      "name": "Have Phone?",
+      "position": [
+        1120,
+        448
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build Send: one WhatsApp text per item. Items come from Send Decide (a reply posted now) or Fire Decide (a queued reply at 9 AM).\nconst EMOJI = { 'fire':'🔥','+1':'👍','thumbsup':'👍','-1':'👎','thumbsdown':'👎','ok_hand':'👌','pray':'🙏','clap':'👏','muscle':'💪','wave':'👋','raised_hands':'🙌','point_right':'👉','point_left':'👈','point_up':'☝️','point_down':'👇','100':'💯','tada':'🎉','sparkles':'✨','star':'⭐','star2':'🌟','rocket':'🚀','boom':'💥','sunglasses':'😎','wink':'😉','joy':'😂','rofl':'🤣','sob':'😭','cry':'😢','heart_eyes':'😍','kissing_heart':'😘','thinking_face':'🤔','thinking':'🤔','grin':'😁','grinning':'😀','smile':'😄','smiley':'😃','laughing':'😆','sweat_smile':'😅','blush':'😊','slightly_smiling_face':'🙂','upside_down_face':'🙃','relaxed':'☺️','yum':'😋','stuck_out_tongue':'😛','stuck_out_tongue_winking_eye':'😜','neutral_face':'😐','expressionless':'😑','no_mouth':'😶','smirk':'😏','unamused':'😒','roll_eyes':'🙄','grimacing':'😬','relieved':'😌','pensive':'😔','confused':'😕','worried':'😟','open_mouth':'😮','astonished':'😲','flushed':'😳','scream':'😱','fearful':'😨','sweat':'😓','weary':'😩','tired_face':'😫','triumph':'😤','rage':'😡','angry':'😠','mask':'😷','sleeping':'😴','sob':'😭','heart':'❤️','yellow_heart':'💛','green_heart':'💚','blue_heart':'💙','purple_heart':'💜','black_heart':'🖤','broken_heart':'💔','two_hearts':'💕','sparkling_heart':'💖','heartpulse':'💗','heartbeat':'💓','white_check_mark':'✅','heavy_check_mark':'✔️','ballot_box_with_check':'☑️','x':'❌','warning':'⚠️','question':'❓','grey_question':'❔','exclamation':'❗','bangbang':'‼️','eyes':'👀','raised_hand':'✋','v':'✌️','crossed_fingers':'🤞','call_me_hand':'🤙','handshake':'🤝','writing_hand':'✍️','phone':'📱','iphone':'📱','telephone':'☎️','email':'📧','envelope':'✉️','calendar':'📅','date':'📅','alarm_clock':'⏰','hourglass':'⌛','money_with_wings':'💸','moneybag':'💰','dollar':'💵','credit_card':'💳','chart_with_upwards_trend':'📈','bar_chart':'📊','clipboard':'📋','memo':'📝','pencil2':'✏️','books':'📚','book':'📖','mortar_board':'🎓','trophy':'🏆','medal':'🏅','dart':'🎯','bulb':'💡','lock':'🔒','unlock':'🔓','key':'🔑','shield':'🛡️','gear':'⚙️','link':'🔗','mag':'🔍','bell':'🔔','loudspeaker':'📢','mega':'📣','sunny':'☀️','cloud':'☁️','zap':'⚡','snowflake':'❄️','coffee':'☕','pizza':'🍕','beer':'🍺','gift':'🎁','balloon':'🎈','wave':'👋','ok':'🆗','white_check_mark':'✅' };\nfunction render(s){\n  if (!s) return '';\n  // Quote marks: Slack sends a quoted line as \"&gt; text\" (or \"&gt;&gt;&gt; text\" for a block). WhatsApp would show it as a\n  // grey quote box, so the marker at the start of a line is removed and the line arrives as normal text.\n  s = s.replace(/^[ \\t]*(?:&gt;|>)(?:&gt;|>)?(?:&gt;|>)?[ \\t]?/gm, '');\n  // Masked links: WhatsApp can't hide a link behind words, so the words are kept in front: \"CRUD Review details: https://...\".\n  // Only the address is sent (as before) when the words add nothing: Slack's own shortened address (\"forms.gle/…\"),\n  // a file name (\"Program.pdf\"), a bare \"here\" / \"link\", or when the sentence already ends with \":\" before the link.\n  s = s.replace(/<(https?:[^|>]+)\\|([^>]*)>/gi, function(m, url, label, at, all){\n    const l = String(label || '').trim();\n    const urlish = !/\\s/.test(l) && /[.\\/]/.test(l) && !/^[A-Za-z][a-z]+$/.test(l);\n    const isFile = /\\.(?:pdf|docx?|xlsx?|pptx?|png|jpe?g)$/i.test(l);\n    const generic = /^(?:click\\s+)?(?:here|link|this\\s+link)$/i.test(l);\n    const before = String(all).slice(0, at);\n    const afterColon = /:\\s*$/.test(before) && !/:[a-z0-9_+\\-]+:\\s*$/i.test(before); // an emoji code like :fire: is not a colon\n    if (!l || urlish || /…|\\.\\.\\./.test(l) || isFile || generic || afterColon) return url;\n    return l + ': ' + url;\n  });\n  s = s.replace(/<(https?:[^>]+)>/gi, '$1');\n  s = s.replace(/:([a-z0-9_+\\-]+):/gi, function(m, name){ return EMOJI[name.toLowerCase()] || m; });\n  s = s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');\n  return s;\n}\nreturn $input.all().map((it, idx) => {\n  const j = it.json || {};\n  const body = render(j.text);\n  const payload = { messaging_product: 'whatsapp', to: j.phone, type: 'text', text: { body: body, preview_url: true } };\n  return { json: Object.assign({}, j, { text: body, raw_text: j.text, payload: payload }), pairedItem: { item: idx } };\n});\n"
+      },
+      "id": "build_send",
+      "name": "Build Send",
+      "position": [
+        1344,
+        368
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.facebook.com/v22.0/YOUR_WA_PHONE_NUMBER_ID/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "whatsAppApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify(((p) => /^[A-Z]{2,3}\\.\\d{6,}$/.test(String((p && p.to) || '')) ? Object.assign({}, p, { to: undefined, recipient: p.to }) : p)($json.payload)) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "send_lead",
+      "name": "Send To Lead",
+      "position": [
+        1568,
+        368
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "C_CHANNEL_ID"
+        },
+        "text": "={{ (() => { let n = 'the lead'; try { const t = $('Get Root').item.json.messages[0].text || ''; const m = t.match(/Name:\\*?\\s*(.+)/); n = m ? m[1].trim() : 'the lead'; } catch (e) {} let r = {}; try { r = $('Sent Row').item.json || {}; } catch (e) {} return r.ok === false ? r.fail_text : 'Message sent to WhatsApp for ' + n + (r.note || '') + '. WhatsApp confirms delivery a few seconds later, and a failure shows here.'; })() }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "thread_ts": {
+            "replyValues": {
+              "thread_ts": "={{ $('Build Send').item.json.threadKey }}"
+            }
+          },
+          "unfurl_links": false,
+          "unfurl_media": false
+        }
+      },
+      "id": "confirm",
+      "name": "Confirm In Thread",
+      "position": [
+        2080,
+        400
+      ],
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "https://slack.com/api/conversations.replies",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "channel",
+              "value": "={{ $('Build Send').item.json.channel }}"
+            },
+            {
+              "name": "ts",
+              "value": "={{ $('Build Send').item.json.threadKey }}"
+            },
+            {
+              "name": "limit",
+              "value": "1"
+            },
+            {
+              "name": "inclusive",
+              "value": "true"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "get_root",
+      "name": "Get Root",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1840,
+        384
+      ],
+      "maxTries": 3,
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "phone",
+              "keyValue": "={{ $json.phone }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "geo_wa_load_state",
+      "name": "Load WA State",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1248,
+        608
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $json.channel, thread_ts: $json.thread_ts, text: $json.text, unfurl_links: false, unfurl_media: false }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "geo_wa_post_blocked",
+      "name": "Post Blocked Notice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1872,
+        720
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "returnAll": true
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Load Settings",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1248,
+        832
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "returnAll": true
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Load Links",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1424,
+        832
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "thread_ts",
+              "keyValue": "={{ $('Prep').first().json.threadKey }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Load Log",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1600,
+        832
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "https://slack.com/api/conversations.replies",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "channel",
+              "value": "={{ $('Prep').first().json.channel }}"
+            },
+            {
+              "name": "ts",
+              "value": "={{ $('Prep').first().json.threadKey }}"
+            },
+            {
+              "name": "limit",
+              "value": "1000"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Read Thread",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1792,
+        832
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "maxTries": 3,
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "op",
+              "leftValue": "={{ $json.op }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "send"
+            }
+          ],
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          }
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Send now?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2144,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "op",
+              "leftValue": "={{ $json.op }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "notice"
+            }
+          ],
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          }
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Old notice?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2352,
+        912
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $json.notice.channel, thread_ts: $json.notice.thread_ts, text: $json.notice.text, blocks: $json.notice.blocks || undefined, unfurl_links: false, unfurl_media: false }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Post Queue Notice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2560,
+        1008
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return { json: $('Old notice?').item.json.row };"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Notice Row Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2768,
+        1008
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- Half B: small helpers ----\nconst str = v => (v === null || v === undefined) ? '' : String(v);\nconst n0 = v => { const x = Number(v); return isNaN(x) ? 0 : x; };\nconst ROW_COLS = ['row_key', 'lead_phone', 'phone', 'thread_ts', 'channel', 'poster', 'source', 'text', 'text_hash', 'status', 'created_at', 'send_at', 'done_at', 'last_in_at', 'window_end', 'tz', 'reason', 'wa_msg_id'];\nconst NUM_COLS = ['created_at', 'send_at', 'done_at', 'last_in_at', 'window_end'];\nfunction rowOf(o) { const r = {}; for (const k of ROW_COLS) r[k] = NUM_COLS.includes(k) ? n0(o[k]) : str(o[k]); return r; }\n\n// Sent Row: read WhatsApp's answer for each send and prepare the thread line and the log row.\nconst NOW = Date.now();\nconst sent = $('Build Send').all();\nreturn $input.all().map((it, idx) => {\n  const r = it.json || {}; const b = (sent[idx] && sent[idx].json) || {};\n  try {\n  const id = (r.messages && r.messages[0] && r.messages[0].id) || '';\n  const err = r.error || (r.messages ? null : r);\n  const code = str((err && (err.code || (err.error && err.error.code) || (err.cause && err.cause.error && err.cause.error.code))) || '');\n  const why = str((err && (err.message || (err.error && err.error.message) || err.description)) || '').slice(0, 160);\n  const ok = !!id;\n  const tag = b.poster ? ` <@${b.poster}>` : '';\n  // Today's path (rules off) keeps today's thread line exactly. With the new rules, a refused send says so.\n  const showOk = ok || !b.rules;\n  const fail_text = `⚠️ *Not sent to WhatsApp:* WhatsApp refused this message${code ? ' (error ' + code + (why ? ': ' + why : '') + ')' : (why ? ' (' + why + ')' : '')}. Nothing reached the lead.${tag}`;\n  const row = rowOf(Object.assign({}, b, { text: b.raw_text || b.text, status: ok ? 'sent' : 'failed', done_at: NOW, wa_msg_id: id, reason: ok ? str(b.reason) : ('wa_error ' + code).trim() }));\n  return { json: { ok: showOk, note: str(b.note), fail_text, row }, pairedItem: { item: idx } };\n  } catch (e) { return { json: { ok: true, note: '', fail_text: '', row: { row_key: str(b.row_key || b.key) || ('err:' + NOW + ':' + idx), status: 'sent', done_at: NOW } }, pairedItem: { item: idx } }; } // safety net: today's line\n});\n"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Sent Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1712,
+        272
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return { json: $('Sent Row').item.json.row };"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Sent Row Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2304,
+        272
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "row_key",
+              "keyValue": "={{ $json.row_key }}"
+            }
+          ]
+        },
+        "columns": {
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false,
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [],
+          "schema": [],
+          "value": {}
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Save Row",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2992,
+        640
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Every minute (queued replies)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -48,
+        1200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "status",
+              "keyValue": "queued"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Load Queue",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        208,
+        1200
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- Half B: small helpers ----\nconst str = v => (v === null || v === undefined) ? '' : String(v);\nconst n0 = v => { const x = Number(v); return isNaN(x) ? 0 : x; };\nconst ROW_COLS = ['row_key', 'lead_phone', 'phone', 'thread_ts', 'channel', 'poster', 'source', 'text', 'text_hash', 'status', 'created_at', 'send_at', 'done_at', 'last_in_at', 'window_end', 'tz', 'reason', 'wa_msg_id'];\nconst NUM_COLS = ['created_at', 'send_at', 'done_at', 'last_in_at', 'window_end'];\nfunction rowOf(o) { const r = {}; for (const k of ROW_COLS) r[k] = NUM_COLS.includes(k) ? n0(o[k]) : str(o[k]); return r; }\n\n// Due Rows: queued replies whose time has come. Nothing due -> the run stops here and posts nothing.\nconst NOW = Date.now();\nconst due = $input.all().map(i => i.json || {}).filter(r => r.row_key && r.status === 'queued' && n0(r.send_at) && n0(r.send_at) <= NOW);\nreturn due.map(r => ({ json: r }));\n"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Due Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        432,
+        1200
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://slack.com/api/conversations.replies",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "channel",
+              "value": "={{ $json.channel }}"
+            },
+            {
+              "name": "ts",
+              "value": "={{ $json.thread_ts }}"
+            },
+            {
+              "name": "limit",
+              "value": "1000"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Read Thread (timer)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        640,
+        1200
+      ],
+      "maxTries": 3,
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "returnAll": true
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Load Settings (timer)",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        864,
+        1200
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "returnAll": true
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Load WA State (timer)",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1088,
+        1200
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- Half B send rules: shared helpers (same block in Send Decide, Due Rows and Fire Decide) ----\nconst str = v => (v === null || v === undefined) ? '' : String(v);\nconst n0 = v => { const x = Number(v); return isNaN(x) ? 0 : x; };\nconst isTrue = v => v === true || v === 'true' || v === 1 || v === '1';\nconst MIN = 60000, HOUR = 3600000;\nconst digits = v => str(v).replace(/\\D/g, '');\n// Settings come from the geo_wa_settings table (key / value rows). Every value has a default, so a missing row is safe.\n// REPLY_RULES: off = today's behaviour for everyone · test = new rules only for REPLY_TEST_NUMBERS · on = new rules for every lead\nconst TZ_COUNTRY_DEFAULT = 'uae|unitedarabemirates|emirates|dubai|abudhabi=Asia/Dubai; oman=Asia/Dubai; saudiarabia|saudi|ksa|kingdomofsaudiarabia=Asia/Riyadh; qatar=Asia/Riyadh; malaysia=Asia/Kuala_Lumpur; india=Asia/Kolkata; uk|unitedkingdom|greatbritain|britain|england|scotland|wales=Europe/London; australia=Australia/Sydney';\nconst TZ_PREFIX_DEFAULT = '971=Asia/Dubai; 968=Asia/Dubai; 966=Asia/Riyadh; 974=Asia/Riyadh; 60=Asia/Kuala_Lumpur; 91=Asia/Kolkata; 44=Europe/London; 61=Australia/Sydney';\nfunction parseMap(s) { const out = []; for (const part of str(s).split(';')) { const i = part.lastIndexOf('='); if (i < 1) continue; const zone = part.slice(i + 1).trim(); for (const k of part.slice(0, i).split('|')) { const key = k.trim().toLowerCase().replace(/[^a-z0-9]/g, ''); if (key && zone) out.push([key, zone]); } } return out; }\nfunction cfgFrom(items) {\n  const c = {};\n  for (const it of (items || [])) { const j = (it && it.json) || it || {}; if (j.key) c[String(j.key).trim()] = str(j.value).trim(); }\n  const has = k => c[k] !== undefined && c[k] !== '';\n  const num = (k, d) => has(k) && !isNaN(Number(c[k])) ? Number(c[k]) : d;\n  const s = (k, d) => has(k) ? c[k] : d;\n  const mode = s('REPLY_RULES', 'off').toLowerCase();\n  return {\n    RULES: ['off', 'test', 'on'].includes(mode) ? mode : 'off',\n    TEST: s('REPLY_TEST_NUMBERS', '').split(',').map(digits).filter(x => x.length >= 8),\n    ACTIVE_MIN: num('REPLY_ACTIVE_MIN', 60),\n    DAY_START: num('REPLY_DAY_START_HOUR', 9),\n    DAY_END: num('REPLY_DAY_END_HOUR', 20),\n    DUP_HOURS: num('REPLY_DUP_HOURS', 24),\n    TIMER_MIN: num('REPLY_TIMER_MIN', 1),\n    COLLISION_MIN: num('REPLY_COLLISION_MIN', 15),\n    WINDOW_MIN: num('WINDOW_MIN', 1440),\n    TZ_COUNTRY: parseMap(s('REPLY_TZ_BY_COUNTRY', TZ_COUNTRY_DEFAULT)),\n    TZ_PREFIX: parseMap(s('REPLY_TZ_BY_PREFIX', TZ_PREFIX_DEFAULT)).sort((a, b) => b[0].length - a[0].length)\n  };\n}\nconst sameNum = (a, b) => { a = digits(a); b = digits(b); return !!a && !!b && (a === b || (a.length >= 9 && b.length >= 9 && a.slice(-9) === b.slice(-9))); };\nconst rulesFor = (cfg, ...phones) => cfg.RULES === 'on' || (cfg.RULES === 'test' && phones.some(p => cfg.TEST.some(t => sameNum(t, p))));\nfunction validZone(z) { if (!z) return false; try { return DateTime.now().setZone(z).isValid; } catch (e) { return false; } }\n// Lead's time zone: country table first, then the phone's country code, then the zone saved on the lead's record.\nfunction tzFor(cfg, s, phone) {\n  // The zone the Opener saved from the lead's city (Perth, Brisbane, Adelaide, ...) is the most exact: use it first.\n  if (s && str(s.tz_source) === 'city' && validZone(str(s.tz))) return str(s.tz);\n  const c = str(s && s.country).toLowerCase().replace(/[^a-z0-9]/g, '');\n  if (c) { const hit = cfg.TZ_COUNTRY.find(([k]) => k === c); if (hit && validZone(hit[1])) return hit[1]; }\n  const d = digits(phone);\n  const p = cfg.TZ_PREFIX.find(([k]) => d.startsWith(k)); if (p && validZone(p[1])) return p[1];\n  if (s && validZone(str(s.tz))) return str(s.tz);\n  return '';\n}\nconst PLACE = { 'Asia/Dubai': 'Dubai', 'Asia/Riyadh': 'Riyadh', 'Asia/Kuala_Lumpur': 'Kuala Lumpur', 'Asia/Kolkata': 'India', 'Europe/London': 'London', 'Australia/Sydney': 'Sydney', 'Asia/Qatar': 'Doha', 'Asia/Muscat': 'Muscat' };\nconst placeOf = tz => PLACE[tz] || str(tz).split('/').pop().replace(/_/g, ' ');\nconst lux = (ms, tz) => DateTime.fromMillis(Number(ms), { zone: tz || 'Asia/Kolkata' });\nconst ist = ms => lux(ms, 'Asia/Kolkata').toFormat('ccc d LLL, h:mm a') + ' IST';\n// IST first, with the lead's local time beside it\nfunction fmt(ms, tz) { if (!tz || tz === 'Asia/Kolkata') return ist(ms); return `${ist(ms)} (${lux(ms, tz).toFormat('h:mm a')} ${placeOf(tz)})`; }\nfunction inDay(cfg, ms, tz) { const d = lux(ms, tz); const h = d.hour + d.minute / 60; return h >= cfg.DAY_START && h < cfg.DAY_END; }\nfunction nextStart(cfg, ms, tz) { const d = lux(ms, tz); let c = d.set({ hour: Math.floor(cfg.DAY_START), minute: Math.round((cfg.DAY_START % 1) * 60), second: 0, millisecond: 0 }); if (c.toMillis() <= ms) c = c.plus({ days: 1 }); return c.toMillis(); }\n// When the lead last wrote, read from their Slack thread: every WhatsApp message they send is posted there by the intake bot\n// as \"<their WhatsApp name>: …\", \"<name> selected: …\" or \"<name> tapped: …\".\nfunction threadLastIn(msgs) {\n  if (!Array.isArray(msgs) || !msgs.length) return 0;\n  const root = msgs[0] || {};\n  const nm = ((str(root.text).match(/Name:\\*?\\s*([^\\n]+)/) || [])[1] || '').trim();\n  let best = 0;\n  for (const m of msgs) {\n    if (!m || m === root || !(m.bot_id || m.subtype === 'bot_message')) continue;\n    const first = str(m.text).split('\\n')[0];\n    const named = nm && [': ', ' selected: ', ' tapped: '].some(sep => first.startsWith(nm + sep));\n    const generic = /^[\\p{L}\\p{N}][^:\\n]{0,79}(?:: | selected: | tapped: )/u.test(first) && !/^(Acme|Message sent|Not sent|Closing comments|Phone|Name|Open chat)\\b/i.test(first);\n    if (named || generic) best = Math.max(best, Math.round(Number(m.ts) * 1000));\n  }\n  return best;\n}\nfunction nameOf(s, phone, msgs) {\n  const f = str(s && s.full_name).trim();\n  if (f) return f.split(/\\s+/).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');\n  const root = (Array.isArray(msgs) && msgs[0]) || {};\n  const nm = ((str(root.text).match(/Name:\\*?\\s*([^\\n]+)/) || [])[1] || '').trim();\n  return nm || ('+' + digits(phone));\n}\n// Verified WhatsApp-number links (geo_wa_links): same rule as the Follow-up's Template Guard. +91 is redirected like any other number.\nfunction waTo(linkItems) {\n  const M = {};\n  for (const i of (linkItems || [])) { const j = (i && i.json) || {}; const f = digits(j.form_phone), wa = (/^[A-Z]{2,3}\\.\\d{6,}$/.test(str(j.wa_phone).trim()) ? str(j.wa_phone).trim() : digits(j.wa_phone)); if (f && j.link_status === 'verified' && j.send_to === 'wa' && wa.length >= 8) M[f] = wa; }\n  return M;\n}\nfunction hashText(t) { const s = str(t).replace(/\\s+/g, ' ').trim().toLowerCase(); let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36) + ':' + s.length; }\nconst ROW_COLS = ['row_key', 'lead_phone', 'phone', 'thread_ts', 'channel', 'poster', 'source', 'text', 'text_hash', 'status', 'created_at', 'send_at', 'done_at', 'last_in_at', 'window_end', 'tz', 'reason', 'wa_msg_id'];\nconst NUM_COLS = ['created_at', 'send_at', 'done_at', 'last_in_at', 'window_end'];\nfunction rowOf(o) { const r = {}; for (const k of ROW_COLS) r[k] = NUM_COLS.includes(k) ? n0(o[k]) : str(o[k]); return r; }\n// ---- end shared helpers ----\n\n// Send Decide: what happens to one `reply:` posted in a lead thread. Replaces the old Window Gate.\n// REPLY_RULES off (or not a test number in test mode) -> exactly the old Window Gate behaviour.\nconst NOW = Date.now();\nconst cfg = cfgFrom($('Load Settings').all());\nconst p = $('Prep').first().json;\nif (p.kind === 'template') return []; // the \"template\" keyword goes to the Follow-up (Template Keyword step), never to WhatsApp as text\nif (p.kind === 'picked') return [];\nif (p.kind === 'call') return []; // card 162: handled by Call Requests, never sent as text\nif (p.kind === 'hold' || p.kind === 'unhold') return []; // card 167: the \"hold\" / \"unhold\" keywords go to the Follow-up (Template Keyword step), never to WhatsApp as text // the \"picked\" keyword goes to the Button Handler (Picked Keyword step), never to WhatsApp as text\n// Forgot `reply:` (28 Oct): tell the poster in the lead's thread that nothing went to WhatsApp\nif (p.kind === 'nudge') return [{ json: { op: 'notice', phone: str($('Find Phone').first().json.phone), allow: false, channel: str(p.channel), thread_ts: str(p.threadKey), text: `:warning: *Not sent:* start with \\`reply:\\` to send this to the lead on WhatsApp (or edit your message within 10 minutes to add it at the start). <@${p.poster}>` } }];\nconst phone = str($('Find Phone').first().json.phone);\nconst rows = $('Load WA State').all().map(i => i.json || {});\nlet s = rows.find(r => str(r.phone) === phone && r.lead_id) || null;          // Geo WA lead (same test as before)\nconst sAny = s || rows.find(r => str(r.phone) === phone) || null;              // also WhatsApp-first numbers the Follow-up tracks\nlet msgs = [];\ntry { msgs = ($('Read Thread').first().json || {}).messages || []; } catch (e) { msgs = []; }\nconst WA = waTo($('Load Links').all());\n// card 179 (25 Nov, the team): the linked number is used only while the form number's own window is closed. If the lead\n// wrote or tapped from the form number (Teammate, 24 Nov), the reply goes to the form number.\n// card 182 (1 Dec, the team): a linked lead's messages from the linked number are saved on the form record too, so \"the form\n// number's window is open\" was true for Teammate (wrote only from PHONE_NUMBER) and her reply went to the form number (131047).\n// Now the form number is used only if the form number ITSELF wrote last (last_in_from, saved by the Follow-up) and its\n// 24-hour window is open. Empty last_in_from -> the linked number (as before 25 Nov).\nconst ownOpen = !!sAny && n0(sAny.window_expires_at) > NOW && !!str(sAny.last_in_from) && sameNum(sAny.last_in_from, phone);\n// card 180 (25 Nov, the team): a link to a WhatsApp account (username lead, phone hidden) always wins: that lead's chat is with the\n// account, and their messages also keep the form number's window open, so the card 179 rule would send to the number (Teammate, 131047).\nconst dest = ((!ownOpen || /^[A-Z]{2,3}\\.\\d{6,}$/.test(str(WA[digits(phone)]))) && WA[digits(phone)]) || phone;\nconst base = { key: p.key, row_key: p.key, lead_phone: phone, threadKey: p.threadKey, thread_ts: p.threadKey, channel: str(p.channel), poster: str(p.poster), source: str(p.source), text: p.text, text_hash: hashText(p.text), created_at: NOW };\nconst tag = p.poster ? ` <@${p.poster}>` : '';\n// Edited to add `reply:`: too late (over 10 minutes) -> nothing sent, the poster is told. Already in the reply log -> never twice.\nif (p.edited) {\n  if (p.late_edit) return [{ json: { op: 'notice', phone, allow: false, geo: true, channel: str(p.channel), thread_ts: str(p.threadKey), text: `✏️ *Not sent to WhatsApp:* \\`reply:\\` was added by editing a message more than 10 minutes after it was posted, so nothing went out. Please post it again as a new message starting with \\`reply:\\`.${tag}` } }];\n  if ($('Load Log').all().some(i => str((i.json || {}).row_key) === str(p.key))) return [];\n}\n// Slack can deliver the same post twice (a timeout retry plus the late original, 28 Oct: Teammate got one reply twice).\n// This exact Slack message is already in the reply log -> it was handled, never send it again.\nif ($('Load Log').all().some(i => str((i.json || {}).row_key) === str(p.key))) return [];\nconst EDIT_NOTE = p.edited ? ' (sent after your edit added `reply:`)' : '';\n\n// ---------- today's behaviour (unchanged) ----------\nfunction legacy() {\n  if (p.via_bot || !str(p.orig_text)) return [];                                    // today's Prep ignored bot posts\n  const lb = Object.assign({}, base, { text: p.orig_text, text_hash: hashText(p.orig_text) }); // today's text, nothing stripped\n  // A verified WhatsApp-number link (send_to 'wa'): the reply goes to the number the lead messages from. Everyone else: unchanged.\n  if (!s) return [{ json: Object.assign({}, lb, { op: 'send', phone: dest, rules: false, note: EDIT_NOTE }) }];\n  const exp = Math.max(n0(s.window_expires_at), n0(s.wa_window_end));\n  if (exp > NOW) return [{ json: Object.assign({}, lb, { op: 'send', phone: dest, rules: false, note: EDIT_NOTE }) }];\n  return [{ json: { op: 'notice', phone, allow: false, geo: true, channel: str(p.channel), thread_ts: str(p.threadKey), text: blockedText(s, phone, exp) } }];\n}\nfunction blockedText(s, phone, exp, label) {\n  const CA = new Set('204 226 236 249 250 257 263 289 306 343 354 365 367 368 382 387 403 416 418 428 431 437 438 450 460 468 474 506 514 519 548 579 581 584 587 600 604 613 622 639 647 672 683 705 709 742 753 778 780 782 807 819 825 867 873 879 902 905 942'.split(' '));\n  const CARIB = new Set('242 246 264 268 284 345 441 473 649 658 664 721 758 767 784 809 829 849 868 869 876'.split(' '));\n  const TERR = new Set('340 670 671 684 787 939'.split(' '));\n  const WORDS = ['unitedstates', 'unitedstatesofamerica', 'usa', 'us', 'america', 'usacanada', 'uscanada', 'unitedstatescanada', 'usandcanada', 'northamerica', 'puertorico', 'guam', 'usvirginislands', 'americansamoa', 'northernmarianaislands'];\n  const d = phone.replace(/\\D/g, ''); const a = d.length === 11 && d[0] === '1' ? d.slice(1, 4) : '';\n  const us = /^[2-9]\\d\\d$/.test(a) && !CA.has(a) && !CARIB.has(a) && (!TERR.has(a) || WORDS.includes(str(s.country).toLowerCase().replace(/[^a-z]/g, '')));\n  const name = str(s.full_name).trim() || ('+' + phone);\n  const when = exp ? DateTime.fromMillis(exp, { zone: 'Asia/Kolkata' }).toFormat('ccc d LLL, h:mm a') + ' IST' : '';\n  const why = exp ? `${name}'s ${label || '24-hour WhatsApp window'} closed at ${when}` : `${name} hasn't messaged us on WhatsApp yet, so the 24-hour window isn't open`;\n  let text = `🚫 *Not sent to WhatsApp:* ${why}. WhatsApp would drop a free reply (error 131047), so your message was not sent.`;\n  if (isTrue(s.opted_out)) text += ' They opted out, so templates are blocked too.';\n  else if (s.status === 'closed') text += ' The lead is closed out.';\n  else if (us) text += ` US number: WhatsApp templates can't reach them either. Please contact them by email (${s.email || 'no email on the form'}) or phone (+${phone}).`;\n  else text += ' Use the *Start Follow-up* button in this thread (when shown) to send the next approved template, or wait for the automatic follow-up. When they reply, the window reopens and you can send your message.';\n  return text;\n}\nif (!rulesFor(cfg, phone, dest)) return legacy();\ntry {\n\n// ---------- new send rules ----------\nconst name = nameOf(sAny, phone, msgs);\nconst W = cfg.WINDOW_MIN * MIN;\nconst exp = n0(sAny && sAny.window_expires_at);\nconst lastIn = Math.max(n0(sAny && sAny.last_inbound_at), exp ? exp - W : 0, threadLastIn(msgs));\n// WhatsApp's own end of the free window (chats from an ad), saved by the Follow-up from WhatsApp's delivery reports\nconst waEnd = n0(sAny && sAny.wa_window_end);\nconst windowEnd = Math.max(exp, waEnd, lastIn ? lastIn + W : 0);\nconst wLabel = waEnd && waEnd >= windowEnd ? 'WhatsApp ad window' : '24-hour WhatsApp window';\nconst tz = tzFor(cfg, sAny, dest);\nconst meta = { phone: dest, rules: true, last_in_at: lastIn, window_end: windowEnd, tz };\n// Send now / Cancel buttons on held and queued notices. Clicks go to DD Lead Bot — Button Handler, which hands rq_ buttons to this workflow (Button Decide).\nconst BTN_SEND = { type: 'button', style: 'primary', action_id: 'rq_send_now', value: base.row_key, text: { type: 'plain_text', text: 'Send now' } };\nconst BTN_CANCEL = { type: 'button', style: 'danger', action_id: 'rq_cancel', value: base.row_key, text: { type: 'plain_text', text: 'Cancel' } };\nconst withButtons = (text, btns) => { const blocks = []; blocks.push({ type: 'section', text: { type: 'mrkdwn', text } }); blocks.push({ type: 'actions', block_id: 'rq|' + base.row_key, elements: btns }); return blocks; };\n// SEND_BUTTONS in geo_wa_settings: off = no buttons (today's notices) · test = only REPLY_TEST_NUMBERS · on = every lead. Missing = off.\nconst BTN_MODE = (() => { try { const r = $('Load Settings').all().map(i => i.json || {}).find(j => str(j.key).trim() === 'SEND_BUTTONS'); const v = r ? str(r.value).trim().toLowerCase() : 'off'; const MODES = ['off', 'test', 'on']; return MODES.includes(v) ? v : 'off'; } catch (e) { return 'off'; } })();\nconst BTN_ON = BTN_MODE === 'on' || (BTN_MODE === 'test' && [phone, dest].some(x => cfg.TEST.some(t => sameNum(t, x))));\nconst hold = (reason, text, btns) => [{ json: Object.assign({}, base, meta, { op: 'hold', reason, notice: { channel: base.channel, thread_ts: base.thread_ts, text: text + tag, blocks: btns && BTN_ON ? withButtons(text + tag, btns) : undefined }, row: rowOf(Object.assign({}, base, meta, { status: 'held', reason, done_at: NOW })) }) }];\nconst send = (reason, note) => [{ json: Object.assign({}, base, meta, { op: 'send', reason, note: (note || '') + EDIT_NOTE }) }];\n\n// Collision: another person already sent (or has queued) a `reply:` to this lead in the last REPLY_COLLISION_MIN minutes (0 = off).\n// Looked up in this thread's log rows. Held and failed rows, and the poster's own earlier replies, never count.\n// A poster who was already told about that reply (their own collision hold is newer than it) is let through when they post again.\nconst collision = (() => {\n  if (!(cfg.COLLISION_MIN > 0) || !base.poster) return null;\n  const logRows = $('Load Log').all().map(i => (i && i.json) || {});\n  let best = null;\n  for (const r of logRows) {\n    if (!r.row_key || r.row_key === base.row_key || !str(r.poster) || str(r.poster) === base.poster) continue;\n    const t = r.status === 'sent' ? n0(r.done_at) : (r.status === 'queued' ? n0(r.created_at) : 0);\n    if (!t || t > NOW + MIN || NOW - t >= cfg.COLLISION_MIN * MIN) continue;\n    if (!best || t > best.t) best = { r, t };\n  }\n  if (best && logRows.some(r => str(r.poster) === base.poster && ((r.status === 'held' && r.reason === 'collision') || (r.status === 'sent' && r.reason === 'send_now')) && n0(r.done_at) >= best.t)) return null;\n  return best;\n})();\nconst holdCollision = () => { const mins = Math.max(1, Math.round((NOW - collision.t) / MIN)); return hold('collision', `:raised_hand: *Held, not sent:* <@${str(collision.r.poster)}> replied to this lead ${mins} minute${mins === 1 ? '' : 's'} ago. Re-read the thread, then post again${BTN_ON ? ' or press *Send now*' : ''}.`, [BTN_SEND]); };\n\n// 2 — Close it (tapped \"Close it\" or asked us to stop, and hasn't written since). \"Not now\" never blocks.\nif (sAny && sAny.status === 'closed' && isTrue(sAny.opted_out)) return hold('close_it', `:no_entry_sign: *Not sent:* ${name} tapped *Close it* (or asked us to stop), so we don't message them. If they write in again, you can reply.`);\n// No form record (chat-only number, e.g. Teammate): our 24-hour estimate can be wrong, because WhatsApp keeps chats from ads\n// open longer (Teammate, 20 Oct: delivered about 60 hours after he last wrote). Do as today and send; if WhatsApp really\n// refuses it, the delivery check posts \"Not delivered\" in the thread.\n// With WhatsApp's own end time known, that time decides for chat-only numbers too (below).\nif (!s && !waEnd && windowEnd && windowEnd <= NOW) return collision ? holdCollision() : send('chat_only_as_today');\n// Window closed: today's 131047 check\nif ((s && !windowEnd) || (windowEnd && windowEnd <= NOW)) return hold('window_closed', s ? blockedText(s, phone, windowEnd, wLabel) : `🚫 *Not sent to WhatsApp:* ${name}'s ${wLabel} closed at ${ist(windowEnd)}. WhatsApp would drop a free reply (error 131047), so your message was not sent.`);\n// Duplicate: the same text already went to this lead in the last 24 hours, or is already queued\nconst log = $('Load Log').all().map(i => i.json || {}).filter(r => r.row_key && r.row_key !== base.row_key && sameNum(r.phone, dest) && r.text_hash === base.text_hash);\nconst dupSent = log.find(r => r.status === 'sent' && NOW - n0(r.done_at) < cfg.DUP_HOURS * HOUR);\nif (dupSent) return hold('duplicate', `:no_entry_sign: *Not sent:* the same message already went to ${name} at ${fmt(n0(dupSent.done_at), tz)}. It isn't sent twice.`);\nconst dupQ = log.find(r => r.status === 'queued');\nif (dupQ) return hold('duplicate', `:no_entry_sign: *Not sent:* the same message is already queued for ${name} at ${fmt(n0(dupQ.send_at), tz)}. It isn't sent twice.`);\n// Someone else on the team replied to this lead a moment ago: hold, tag the poster\nif (collision) return holdCollision();\n// No record of when they last wrote: behave as today\nif (!lastIn) return send('no_inbound_time');\n// 3 — Active lead: wrote or tapped in the last 60 minutes -> send now, whatever the hour\nif (NOW - lastIn <= cfg.ACTIVE_MIN * MIN) return send('active');\n// 4 — Lead-local hours\nif (!tz) return send('no_time_zone');\nif (inDay(cfg, NOW, tz)) return send('daytime');\nconst next = nextStart(cfg, NOW, tz);\n// The window wins: if their next 9 AM is after the window closes, send now\nif (windowEnd && next + 2 * cfg.TIMER_MIN * MIN >= windowEnd) return send('window_wins', ` (sent now although it's ${lux(NOW, tz).toFormat('h:mm a')} in ${placeOf(tz)}: their ${wLabel === 'WhatsApp ad window' ? 'WhatsApp' : '24-hour'} window closes at ${fmt(windowEnd, tz)}, before their next ${lux(next, tz).toFormat('h:mm a')})`);\n// Otherwise queue it for the next 9 AM in the lead's time zone\nconst qText = `:hourglass: *Queued for ${lux(next, tz).toFormat('h:mm a')} ${placeOf(tz)}* (${ist(next)}). It's ${lux(NOW, tz).toFormat('h:mm a')} for ${name} now and they last wrote at ${fmt(lastIn, tz)}. Their ${wLabel === 'WhatsApp ad window' ? 'WhatsApp' : '24-hour'} window stays open until ${fmt(windowEnd, tz)}, so it goes out at ${lux(next, tz).toFormat('h:mm a')} unless they write in or tap Close it.${BTN_ON ? ' Press *Send now* to send it straight away, or *Cancel* to stop it.' : ''}`;\nreturn [{ json: Object.assign({}, base, meta, { op: 'queue', reason: 'queued', notice: { channel: base.channel, thread_ts: base.thread_ts, text: qText + tag, ...(BTN_ON ? { blocks: withButtons(qText + tag, [BTN_SEND, BTN_CANCEL]) } : {}) }, row: rowOf(Object.assign({}, base, meta, { status: 'queued', send_at: next, reason: 'night' })) }) }];\n} catch (err) { return legacy(); } // safety net: an unexpected error in the new rules never blocks a reply\n"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Send Decide",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1968,
+        832
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- Half B send rules: shared helpers (same block in Send Decide, Due Rows and Fire Decide) ----\nconst str = v => (v === null || v === undefined) ? '' : String(v);\nconst n0 = v => { const x = Number(v); return isNaN(x) ? 0 : x; };\nconst isTrue = v => v === true || v === 'true' || v === 1 || v === '1';\nconst MIN = 60000, HOUR = 3600000;\nconst digits = v => str(v).replace(/\\D/g, '');\n// Settings come from the geo_wa_settings table (key / value rows). Every value has a default, so a missing row is safe.\n// REPLY_RULES: off = today's behaviour for everyone · test = new rules only for REPLY_TEST_NUMBERS · on = new rules for every lead\nconst TZ_COUNTRY_DEFAULT = 'uae|unitedarabemirates|emirates|dubai|abudhabi=Asia/Dubai; oman=Asia/Dubai; saudiarabia|saudi|ksa|kingdomofsaudiarabia=Asia/Riyadh; qatar=Asia/Riyadh; malaysia=Asia/Kuala_Lumpur; india=Asia/Kolkata; uk|unitedkingdom|greatbritain|britain|england|scotland|wales=Europe/London; australia=Australia/Sydney';\nconst TZ_PREFIX_DEFAULT = '971=Asia/Dubai; 968=Asia/Dubai; 966=Asia/Riyadh; 974=Asia/Riyadh; 60=Asia/Kuala_Lumpur; 91=Asia/Kolkata; 44=Europe/London; 61=Australia/Sydney';\nfunction parseMap(s) { const out = []; for (const part of str(s).split(';')) { const i = part.lastIndexOf('='); if (i < 1) continue; const zone = part.slice(i + 1).trim(); for (const k of part.slice(0, i).split('|')) { const key = k.trim().toLowerCase().replace(/[^a-z0-9]/g, ''); if (key && zone) out.push([key, zone]); } } return out; }\nfunction cfgFrom(items) {\n  const c = {};\n  for (const it of (items || [])) { const j = (it && it.json) || it || {}; if (j.key) c[String(j.key).trim()] = str(j.value).trim(); }\n  const has = k => c[k] !== undefined && c[k] !== '';\n  const num = (k, d) => has(k) && !isNaN(Number(c[k])) ? Number(c[k]) : d;\n  const s = (k, d) => has(k) ? c[k] : d;\n  const mode = s('REPLY_RULES', 'off').toLowerCase();\n  return {\n    RULES: ['off', 'test', 'on'].includes(mode) ? mode : 'off',\n    TEST: s('REPLY_TEST_NUMBERS', '').split(',').map(digits).filter(x => x.length >= 8),\n    ACTIVE_MIN: num('REPLY_ACTIVE_MIN', 60),\n    DAY_START: num('REPLY_DAY_START_HOUR', 9),\n    DAY_END: num('REPLY_DAY_END_HOUR', 20),\n    DUP_HOURS: num('REPLY_DUP_HOURS', 24),\n    TIMER_MIN: num('REPLY_TIMER_MIN', 1),\n    WINDOW_MIN: num('WINDOW_MIN', 1440),\n    TZ_COUNTRY: parseMap(s('REPLY_TZ_BY_COUNTRY', TZ_COUNTRY_DEFAULT)),\n    TZ_PREFIX: parseMap(s('REPLY_TZ_BY_PREFIX', TZ_PREFIX_DEFAULT)).sort((a, b) => b[0].length - a[0].length)\n  };\n}\nconst sameNum = (a, b) => { a = digits(a); b = digits(b); return !!a && !!b && (a === b || (a.length >= 9 && b.length >= 9 && a.slice(-9) === b.slice(-9))); };\nconst rulesFor = (cfg, ...phones) => cfg.RULES === 'on' || (cfg.RULES === 'test' && phones.some(p => cfg.TEST.some(t => sameNum(t, p))));\nfunction validZone(z) { if (!z) return false; try { return DateTime.now().setZone(z).isValid; } catch (e) { return false; } }\n// Lead's time zone: country table first, then the phone's country code, then the zone saved on the lead's record.\nfunction tzFor(cfg, s, phone) {\n  // The zone the Opener saved from the lead's city (Perth, Brisbane, Adelaide, ...) is the most exact: use it first.\n  if (s && str(s.tz_source) === 'city' && validZone(str(s.tz))) return str(s.tz);\n  const c = str(s && s.country).toLowerCase().replace(/[^a-z0-9]/g, '');\n  if (c) { const hit = cfg.TZ_COUNTRY.find(([k]) => k === c); if (hit && validZone(hit[1])) return hit[1]; }\n  const d = digits(phone);\n  const p = cfg.TZ_PREFIX.find(([k]) => d.startsWith(k)); if (p && validZone(p[1])) return p[1];\n  if (s && validZone(str(s.tz))) return str(s.tz);\n  return '';\n}\nconst PLACE = { 'Asia/Dubai': 'Dubai', 'Asia/Riyadh': 'Riyadh', 'Asia/Kuala_Lumpur': 'Kuala Lumpur', 'Asia/Kolkata': 'India', 'Europe/London': 'London', 'Australia/Sydney': 'Sydney', 'Asia/Qatar': 'Doha', 'Asia/Muscat': 'Muscat' };\nconst placeOf = tz => PLACE[tz] || str(tz).split('/').pop().replace(/_/g, ' ');\nconst lux = (ms, tz) => DateTime.fromMillis(Number(ms), { zone: tz || 'Asia/Kolkata' });\nconst ist = ms => lux(ms, 'Asia/Kolkata').toFormat('ccc d LLL, h:mm a') + ' IST';\n// IST first, with the lead's local time beside it\nfunction fmt(ms, tz) { if (!tz || tz === 'Asia/Kolkata') return ist(ms); return `${ist(ms)} (${lux(ms, tz).toFormat('h:mm a')} ${placeOf(tz)})`; }\nfunction inDay(cfg, ms, tz) { const d = lux(ms, tz); const h = d.hour + d.minute / 60; return h >= cfg.DAY_START && h < cfg.DAY_END; }\nfunction nextStart(cfg, ms, tz) { const d = lux(ms, tz); let c = d.set({ hour: Math.floor(cfg.DAY_START), minute: Math.round((cfg.DAY_START % 1) * 60), second: 0, millisecond: 0 }); if (c.toMillis() <= ms) c = c.plus({ days: 1 }); return c.toMillis(); }\n// When the lead last wrote, read from their Slack thread: every WhatsApp message they send is posted there by the intake bot\n// as \"<their WhatsApp name>: …\", \"<name> selected: …\" or \"<name> tapped: …\".\nfunction threadLastIn(msgs) {\n  if (!Array.isArray(msgs) || !msgs.length) return 0;\n  const root = msgs[0] || {};\n  const nm = ((str(root.text).match(/Name:\\*?\\s*([^\\n]+)/) || [])[1] || '').trim();\n  let best = 0;\n  for (const m of msgs) {\n    if (!m || m === root || !(m.bot_id || m.subtype === 'bot_message')) continue;\n    const first = str(m.text).split('\\n')[0];\n    const named = nm && [': ', ' selected: ', ' tapped: '].some(sep => first.startsWith(nm + sep));\n    const generic = /^[\\p{L}\\p{N}][^:\\n]{0,79}(?:: | selected: | tapped: )/u.test(first) && !/^(Acme|Message sent|Not sent|Closing comments|Phone|Name|Open chat)\\b/i.test(first);\n    if (named || generic) best = Math.max(best, Math.round(Number(m.ts) * 1000));\n  }\n  return best;\n}\nfunction nameOf(s, phone, msgs) {\n  const f = str(s && s.full_name).trim();\n  if (f) return f.split(/\\s+/).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');\n  const root = (Array.isArray(msgs) && msgs[0]) || {};\n  const nm = ((str(root.text).match(/Name:\\*?\\s*([^\\n]+)/) || [])[1] || '').trim();\n  return nm || ('+' + digits(phone));\n}\n// Verified WhatsApp-number links (geo_wa_links): same rule as the Follow-up's Template Guard. +91 is redirected like any other number.\nfunction waTo(linkItems) {\n  const M = {};\n  for (const i of (linkItems || [])) { const j = (i && i.json) || {}; const f = digits(j.form_phone), wa = (/^[A-Z]{2,3}\\.\\d{6,}$/.test(str(j.wa_phone).trim()) ? str(j.wa_phone).trim() : digits(j.wa_phone)); if (f && j.link_status === 'verified' && j.send_to === 'wa' && wa.length >= 8) M[f] = wa; }\n  return M;\n}\nfunction hashText(t) { const s = str(t).replace(/\\s+/g, ' ').trim().toLowerCase(); let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36) + ':' + s.length; }\nconst ROW_COLS = ['row_key', 'lead_phone', 'phone', 'thread_ts', 'channel', 'poster', 'source', 'text', 'text_hash', 'status', 'created_at', 'send_at', 'done_at', 'last_in_at', 'window_end', 'tz', 'reason', 'wa_msg_id'];\nconst NUM_COLS = ['created_at', 'send_at', 'done_at', 'last_in_at', 'window_end'];\nfunction rowOf(o) { const r = {}; for (const k of ROW_COLS) r[k] = NUM_COLS.includes(k) ? n0(o[k]) : str(o[k]); return r; }\n// ---- end shared helpers ----\n\n// Fire Decide: re-check each due reply right before it goes out.\nconst NOW = Date.now();\nconst cfg = cfgFrom($('Load Settings (timer)').all());\nconst due = $('Due Rows').all().map(i => i.json || {});\nconst threads = $('Read Thread (timer)').all().map(i => i.json || {});\nconst state = $('Load WA State (timer)').all().map(i => i.json || {});\nconst W = cfg.WINDOW_MIN * MIN;\nconst out = [];\ndue.forEach((r, idx) => {\n  const lead = str(r.lead_phone) || str(r.phone);\n  const sAny = state.find(x => str(x.phone) === lead && x.lead_id) || state.find(x => str(x.phone) === lead) || null;\n  const msgs = (threads[idx] && threads[idx].messages) || [];\n  const name = nameOf(sAny, lead, msgs);\n  const exp = n0(sAny && sAny.window_expires_at);\n  const lastIn = Math.max(n0(sAny && sAny.last_inbound_at), exp ? exp - W : 0, threadLastIn(msgs), n0(r.last_in_at));\n  const waEnd = n0(sAny && sAny.wa_window_end); // WhatsApp's own end (chats from an ad)\n  const windowEnd = Math.max(exp, waEnd, lastIn ? lastIn + W : 0, n0(r.window_end));\n  const tz = str(r.tz);\n  const tag = r.poster ? ` <@${r.poster}>` : '';\n  const base = Object.assign({}, r, { key: r.row_key, threadKey: r.thread_ts, last_in_at: lastIn, window_end: windowEnd, rules: true });\n  const hold = (reason, text) => out.push({ json: Object.assign({}, base, { op: 'hold', reason, notice: { channel: r.channel, thread_ts: r.thread_ts, text: text + tag }, row: rowOf(Object.assign({}, base, { status: 'held', reason, done_at: NOW })) }) });\n  // the lead wrote in (or tapped a button) while it was queued\n  if (lastIn > n0(r.created_at)) return hold('replied_since', `:no_entry_sign: *Not sent:* the lead replied since. Re-read and re-post. (${name} wrote at ${fmt(lastIn, tz)}; your queued reply was from ${fmt(n0(r.created_at), tz)}.)`);\n  if (sAny && sAny.status === 'closed' && isTrue(sAny.opted_out)) return hold('close_it', `:no_entry_sign: *Not sent:* ${name} tapped *Close it* (or asked us to stop) while your reply was queued, so it was not sent.`);\n  if (!windowEnd || windowEnd <= NOW) return hold('window_closed', `🚫 *Not sent to WhatsApp:* ${name}'s ${waEnd && waEnd >= windowEnd ? 'WhatsApp ad window' : '24-hour WhatsApp window'} closed at ${fmt(windowEnd, tz)} before your queued reply went out. WhatsApp would drop a free reply (error 131047), so it was not sent.`);\n  out.push({ json: Object.assign({}, base, { op: 'send', reason: 'queued_sent', note: ` (your queued reply${r.poster ? ' from <@' + r.poster + '>' : ''}, sent at ${fmt(NOW, tz)})` }) });\n});\nreturn out;\n"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Fire Decide",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1312,
+        1200
+      ]
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Called by Button Handler",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -48,
+        1504
+      ]
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "columns": {
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "claim_key",
+              "id": "claim_key",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "who",
+              "id": "who",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "action",
+              "id": "action",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "at",
+              "id": "at",
+              "required": false,
+              "type": "number"
+            }
+          ],
+          "value": {
+            "action": "={{ $json.actionId }}",
+            "at": "={{ Date.now() }}",
+            "claim_key": "={{ 'rq:' + $json.value }}",
+            "who": "={{ $json.clicker + ':' + $execution.id }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Claim Button",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        208,
+        1504
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "claim_key",
+              "keyValue": "={{ 'rq:' + $('Called by Button Handler').first().json.value }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Read Button Claims",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        432,
+        1504
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "thread_ts",
+              "keyValue": "={{ String($('Called by Button Handler').first().json.value).split(':')[0] }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Load Log (button)",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        640,
+        1504
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "returnAll": true
+      },
+      "id": "YOUR_GOOGLE_FILE_ID",
+      "name": "Load Settings (button)",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        864,
+        1504
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "returnAll": true
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Load WA State (button)",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1088,
+        1504
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "https://slack.com/api/conversations.replies",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "channel",
+              "value": "={{ $('Called by Button Handler').first().json.channel }}"
+            },
+            {
+              "name": "ts",
+              "value": "={{ String($('Called by Button Handler').first().json.value).split(':')[0] }}"
+            },
+            {
+              "name": "limit",
+              "value": "1000"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Read Thread (button)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1312,
+        1504
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "maxTries": 3,
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- Half B send rules: shared helpers (same block in Send Decide, Due Rows and Fire Decide) ----\nconst str = v => (v === null || v === undefined) ? '' : String(v);\nconst n0 = v => { const x = Number(v); return isNaN(x) ? 0 : x; };\nconst isTrue = v => v === true || v === 'true' || v === 1 || v === '1';\nconst MIN = 60000, HOUR = 3600000;\nconst digits = v => str(v).replace(/\\D/g, '');\n// Settings come from the geo_wa_settings table (key / value rows). Every value has a default, so a missing row is safe.\n// REPLY_RULES: off = today's behaviour for everyone · test = new rules only for REPLY_TEST_NUMBERS · on = new rules for every lead\nconst TZ_COUNTRY_DEFAULT = 'uae|unitedarabemirates|emirates|dubai|abudhabi=Asia/Dubai; oman=Asia/Dubai; saudiarabia|saudi|ksa|kingdomofsaudiarabia=Asia/Riyadh; qatar=Asia/Riyadh; malaysia=Asia/Kuala_Lumpur; india=Asia/Kolkata; uk|unitedkingdom|greatbritain|britain|england|scotland|wales=Europe/London; australia=Australia/Sydney';\nconst TZ_PREFIX_DEFAULT = '971=Asia/Dubai; 968=Asia/Dubai; 966=Asia/Riyadh; 974=Asia/Riyadh; 60=Asia/Kuala_Lumpur; 91=Asia/Kolkata; 44=Europe/London; 61=Australia/Sydney';\nfunction parseMap(s) { const out = []; for (const part of str(s).split(';')) { const i = part.lastIndexOf('='); if (i < 1) continue; const zone = part.slice(i + 1).trim(); for (const k of part.slice(0, i).split('|')) { const key = k.trim().toLowerCase().replace(/[^a-z0-9]/g, ''); if (key && zone) out.push([key, zone]); } } return out; }\nfunction cfgFrom(items) {\n  const c = {};\n  for (const it of (items || [])) { const j = (it && it.json) || it || {}; if (j.key) c[String(j.key).trim()] = str(j.value).trim(); }\n  const has = k => c[k] !== undefined && c[k] !== '';\n  const num = (k, d) => has(k) && !isNaN(Number(c[k])) ? Number(c[k]) : d;\n  const s = (k, d) => has(k) ? c[k] : d;\n  const mode = s('REPLY_RULES', 'off').toLowerCase();\n  return {\n    RULES: ['off', 'test', 'on'].includes(mode) ? mode : 'off',\n    TEST: s('REPLY_TEST_NUMBERS', '').split(',').map(digits).filter(x => x.length >= 8),\n    ACTIVE_MIN: num('REPLY_ACTIVE_MIN', 60),\n    DAY_START: num('REPLY_DAY_START_HOUR', 9),\n    DAY_END: num('REPLY_DAY_END_HOUR', 20),\n    DUP_HOURS: num('REPLY_DUP_HOURS', 24),\n    TIMER_MIN: num('REPLY_TIMER_MIN', 1),\n    COLLISION_MIN: num('REPLY_COLLISION_MIN', 15),\n    WINDOW_MIN: num('WINDOW_MIN', 1440),\n    TZ_COUNTRY: parseMap(s('REPLY_TZ_BY_COUNTRY', TZ_COUNTRY_DEFAULT)),\n    TZ_PREFIX: parseMap(s('REPLY_TZ_BY_PREFIX', TZ_PREFIX_DEFAULT)).sort((a, b) => b[0].length - a[0].length)\n  };\n}\nconst sameNum = (a, b) => { a = digits(a); b = digits(b); return !!a && !!b && (a === b || (a.length >= 9 && b.length >= 9 && a.slice(-9) === b.slice(-9))); };\nconst rulesFor = (cfg, ...phones) => cfg.RULES === 'on' || (cfg.RULES === 'test' && phones.some(p => cfg.TEST.some(t => sameNum(t, p))));\nfunction validZone(z) { if (!z) return false; try { return DateTime.now().setZone(z).isValid; } catch (e) { return false; } }\n// Lead's time zone: country table first, then the phone's country code, then the zone saved on the lead's record.\nfunction tzFor(cfg, s, phone) {\n  // The zone the Opener saved from the lead's city (Perth, Brisbane, Adelaide, ...) is the most exact: use it first.\n  if (s && str(s.tz_source) === 'city' && validZone(str(s.tz))) return str(s.tz);\n  const c = str(s && s.country).toLowerCase().replace(/[^a-z0-9]/g, '');\n  if (c) { const hit = cfg.TZ_COUNTRY.find(([k]) => k === c); if (hit && validZone(hit[1])) return hit[1]; }\n  const d = digits(phone);\n  const p = cfg.TZ_PREFIX.find(([k]) => d.startsWith(k)); if (p && validZone(p[1])) return p[1];\n  if (s && validZone(str(s.tz))) return str(s.tz);\n  return '';\n}\nconst PLACE = { 'Asia/Dubai': 'Dubai', 'Asia/Riyadh': 'Riyadh', 'Asia/Kuala_Lumpur': 'Kuala Lumpur', 'Asia/Kolkata': 'India', 'Europe/London': 'London', 'Australia/Sydney': 'Sydney', 'Asia/Qatar': 'Doha', 'Asia/Muscat': 'Muscat' };\nconst placeOf = tz => PLACE[tz] || str(tz).split('/').pop().replace(/_/g, ' ');\nconst lux = (ms, tz) => DateTime.fromMillis(Number(ms), { zone: tz || 'Asia/Kolkata' });\nconst ist = ms => lux(ms, 'Asia/Kolkata').toFormat('ccc d LLL, h:mm a') + ' IST';\n// IST first, with the lead's local time beside it\nfunction fmt(ms, tz) { if (!tz || tz === 'Asia/Kolkata') return ist(ms); return `${ist(ms)} (${lux(ms, tz).toFormat('h:mm a')} ${placeOf(tz)})`; }\nfunction inDay(cfg, ms, tz) { const d = lux(ms, tz); const h = d.hour + d.minute / 60; return h >= cfg.DAY_START && h < cfg.DAY_END; }\nfunction nextStart(cfg, ms, tz) { const d = lux(ms, tz); let c = d.set({ hour: Math.floor(cfg.DAY_START), minute: Math.round((cfg.DAY_START % 1) * 60), second: 0, millisecond: 0 }); if (c.toMillis() <= ms) c = c.plus({ days: 1 }); return c.toMillis(); }\n// When the lead last wrote, read from their Slack thread: every WhatsApp message they send is posted there by the intake bot\n// as \"<their WhatsApp name>: …\", \"<name> selected: …\" or \"<name> tapped: …\".\nfunction threadLastIn(msgs) {\n  if (!Array.isArray(msgs) || !msgs.length) return 0;\n  const root = msgs[0] || {};\n  const nm = ((str(root.text).match(/Name:\\*?\\s*([^\\n]+)/) || [])[1] || '').trim();\n  let best = 0;\n  for (const m of msgs) {\n    if (!m || m === root || !(m.bot_id || m.subtype === 'bot_message')) continue;\n    const first = str(m.text).split('\\n')[0];\n    const named = nm && [': ', ' selected: ', ' tapped: '].some(sep => first.startsWith(nm + sep));\n    const generic = /^[\\p{L}\\p{N}][^:\\n]{0,79}(?:: | selected: | tapped: )/u.test(first) && !/^(Acme|Message sent|Not sent|Closing comments|Phone|Name|Open chat)\\b/i.test(first);\n    if (named || generic) best = Math.max(best, Math.round(Number(m.ts) * 1000));\n  }\n  return best;\n}\nfunction nameOf(s, phone, msgs) {\n  const f = str(s && s.full_name).trim();\n  if (f) return f.split(/\\s+/).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');\n  const root = (Array.isArray(msgs) && msgs[0]) || {};\n  const nm = ((str(root.text).match(/Name:\\*?\\s*([^\\n]+)/) || [])[1] || '').trim();\n  return nm || ('+' + digits(phone));\n}\n// Verified WhatsApp-number links (geo_wa_links): same rule as the Follow-up's Template Guard. +91 is never redirected.\nfunction waTo(linkItems) {\n  const M = {};\n  for (const i of (linkItems || [])) { const j = (i && i.json) || {}; const f = digits(j.form_phone), wa = (/^[A-Z]{2,3}\\.\\d{6,}$/.test(str(j.wa_phone).trim()) ? str(j.wa_phone).trim() : digits(j.wa_phone)); if (f && j.link_status === 'verified' && j.send_to === 'wa' && wa.length >= 8) M[f] = wa; }\n  return M;\n}\nfunction hashText(t) { const s = str(t).replace(/\\s+/g, ' ').trim().toLowerCase(); let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36) + ':' + s.length; }\nconst ROW_COLS = ['row_key', 'lead_phone', 'phone', 'thread_ts', 'channel', 'poster', 'source', 'text', 'text_hash', 'status', 'created_at', 'send_at', 'done_at', 'last_in_at', 'window_end', 'tz', 'reason', 'wa_msg_id'];\nconst NUM_COLS = ['created_at', 'send_at', 'done_at', 'last_in_at', 'window_end'];\nfunction rowOf(o) { const r = {}; for (const k of ROW_COLS) r[k] = NUM_COLS.includes(k) ? n0(o[k]) : str(o[k]); return r; }\n// ---- end shared helpers ----\n\n// Button Decide: someone pressed Send now or Cancel on a held / queued `reply:` notice (buttons added by Send Decide).\n// Only the first press counts (wa_send_claims; the 9 AM queued send claims too). Every press that counts ends the reply\n// as sent, cancelled or held, posts who did it in the thread, and takes the buttons off the notice.\nconst NOW = Date.now();\nconst STALE = 5 * MIN; // a claim older than this whose reply is still open never finished: it no longer blocks\nconst c = $('Called by Button Handler').first().json || {};\nconst act = str(c.actionId);\nif (act !== 'rq_send_now' && act !== 'rq_cancel') return [];\nconst out = [];\nconst tell = text => { if (c.responseUrl) out.push({ json: { op: 'tell', url: str(c.responseUrl), body: { response_type: 'ephemeral', replace_original: false, text } } }); };\ntry {\nconst cfg = cfgFrom($('Load Settings (button)').all());\nconst key = str(c.value).trim();\nconst ME = str(c.clicker) + ':' + $execution.id;\nconst origText = (() => { const b = (c.blocks || []).find(x => x && x.type === 'section' && x.text); return b ? str(b.text.text) : ''; })();\n// take the buttons off the notice that was pressed and say what happened under it\nconst settle = ctx => { if (c.msgTs && c.channel) out.push({ json: { op: 'update', channel: str(c.channel), ts: str(c.msgTs), text: ctx, blocks: [].concat(origText ? [{ type: 'section', text: { type: 'mrkdwn', text: origText } }] : [], [{ type: 'context', elements: [{ type: 'mrkdwn', text: ctx }] }]) } }); };\nconst log = $('Load Log (button)').all().map(i => i.json || {}).filter(r => r.row_key);\nconst r = log.find(x => str(x.row_key) === key);\nif (!r) { tell('I couldn\\'t find this reply in the reply log, so nothing was done.'); return out; }\nconst states = $('Load WA State (button)').all().map(i => i.json || {});\nconst lead = str(r.lead_phone) || str(r.phone);\nconst s = states.find(x => str(x.phone) === lead && x.lead_id) || null;\nconst sAny = s || states.find(x => str(x.phone) === lead) || null;\nlet msgs = []; try { msgs = ($('Read Thread (button)').first().json || {}).messages || []; } catch (e) { msgs = []; }\nconst name = nameOf(sAny, lead, msgs);\nconst tz = str(r.tz);\nconst clicker = str(c.clicker), poster = str(r.poster);\nconst who = '<@' + clicker + '>';\nconst when = n0(r.done_at) ? fmt(n0(r.done_at), tz) : '';\n\n// 1. Already settled: say what happened to it, nothing is sent\nif (r.status === 'sent') { tell(`This reply already went to ${name}${when ? ' at ' + when : ''}. Nothing more was done.`); settle(`✅ Sent to ${name}${when ? ' at ' + when : ''}.`); return out; }\nif (r.status === 'cancelled') { const by = str(r.reason).split(':')[1]; tell(`This reply was already cancelled${by ? ' by <@' + by + '>' : ''}${when ? ' at ' + when : ''}. Nothing was sent.`); settle(`🛑 Cancelled${by ? ' by <@' + by + '>' : ''}${when ? ' at ' + when : ''}. Nothing was sent.`); return out; }\nif (r.status === 'failed') { tell(`WhatsApp refused this reply${when ? ' at ' + when : ''}. Post it again if you still want to send it.`); return out; }\nconst open = r.status === 'queued' || (r.status === 'held' && str(r.reason) === 'collision');\nif (!open) { tell(`This reply was held (${str(r.reason).replace(/_/g, ' ') || 'not sent'})${when ? ' at ' + when : ''}, so it won't be sent. Post it again if you still want to send it.`); return out; }\nif (act === 'rq_cancel' && r.status !== 'queued') { tell('Nothing to cancel: this reply was held and has not been sent.'); return out; }\n\n// 2. First press wins (two people at once, or a press while the queued send is going out)\nconst at = x => n0(x.at) || Date.parse(str(x.createdAt)) || 0;\nconst claims = $('Read Button Claims').all().map(i => i.json || {}).filter(x => str(x.claim_key) === 'rq:' + key && x.id !== undefined && x.id !== null && NOW - at(x) < STALE).sort((a, b) => Number(a.id) - Number(b.id));\nif (!claims.length) { tell('I couldn\\'t lock this reply just now, so nothing was done. Please press the button again.'); return out; }\nif (str(claims[0].who) !== ME) {\n  const w = str(claims[0].who);\n  tell(w.startsWith('timer:') ? 'This reply is going out with the queued send right now, so your press did nothing.' : `<@${w.split(':')[0]}> pressed ${str(claims[0].action) === 'rq_cancel' ? 'Cancel' : 'Send now'} on this reply just before you, so nothing more was done.`);\n  return out;\n}\n\n// 3. Cancel: stop the queued reply\nconst W = cfg.WINDOW_MIN * MIN;\nconst exp = n0(sAny && sAny.window_expires_at);\nconst lastIn = Math.max(n0(sAny && sAny.last_inbound_at), exp ? exp - W : 0, threadLastIn(msgs), n0(r.last_in_at));\nconst waEnd = n0(sAny && sAny.wa_window_end);\nconst windowEnd = Math.max(exp, waEnd, lastIn ? lastIn + W : 0, n0(r.window_end));\nconst wLabel = waEnd && waEnd >= windowEnd ? 'WhatsApp ad window' : '24-hour WhatsApp window';\nconst base = Object.assign({}, r, { key: r.row_key, threadKey: r.thread_ts, last_in_at: lastIn, window_end: windowEnd, rules: true });\nconst tagP = poster && poster !== clicker ? ` <@${poster}>` : '';\nconst final = (status, reason, text, ctx) => {\n  out.push({ json: Object.assign({}, base, { op: 'final', reason, notice: { channel: str(r.channel), thread_ts: str(r.thread_ts), text }, row: rowOf(Object.assign({}, base, { status, reason, done_at: NOW })) }) });\n  settle(ctx);\n};\nif (act === 'rq_cancel') {\n  final('cancelled', 'cancelled_by:' + clicker, `🛑 *Cancelled:* ${who} cancelled ${tagP ? `<@${poster}>'s` : 'the'} queued reply to ${name}. Nothing was sent.${tagP}`, `🛑 Cancelled by ${who} at ${fmt(NOW, tz)}. Nothing was sent.`);\n  return out;\n}\n\n// 4. Send now: skips the lead's night hours and the collision hold. Every other check still applies.\nconst pressed = `${who} pressed *Send now*`;\nconst atTime = ` at ${fmt(NOW, tz)}`;\nif (sAny && sAny.status === 'closed' && isTrue(sAny.opted_out)) { final('held', 'close_it', `:no_entry_sign: *Not sent:* ${pressed}, but ${name} tapped *Close it* (or asked us to stop), so we don't message them.${tagP}`, `Send now pressed by ${who}${atTime}: not sent (${name} tapped Close it).`); return out; }\n// chat-only number without WhatsApp's own end time: as in Send Decide, our 24-hour estimate can be wrong, so it is sent\nconst chatOnly = !s && !waEnd;\nif (!chatOnly && (!windowEnd || windowEnd <= NOW)) { final('held', 'window_closed', `🚫 *Not sent to WhatsApp:* ${pressed}, but ${name}'s ${wLabel} closed at ${fmt(windowEnd, tz)}. WhatsApp would drop a free reply (error 131047), so it was not sent.${tagP}`, `Send now pressed by ${who}${atTime}: not sent (window closed).`); return out; }\nconst dup = log.find(x => x.row_key !== r.row_key && x.status === 'sent' && sameNum(x.phone, r.phone) && x.text_hash === r.text_hash && NOW - n0(x.done_at) < cfg.DUP_HOURS * HOUR);\nif (dup) { final('held', 'duplicate', `:no_entry_sign: *Not sent:* ${pressed}, but the same message already went to ${name} at ${fmt(n0(dup.done_at), tz)}. It isn't sent twice.${tagP}`, `Send now pressed by ${who}${atTime}: not sent (already sent once).`); return out; }\nif (r.status === 'held') { // held because of a collision: if the poster has since posted again, this older reply is dropped\n  const again = log.find(x => x.row_key !== r.row_key && poster && str(x.poster) === poster && (x.status === 'sent' || x.status === 'queued') && n0(x.created_at) > n0(r.created_at));\n  if (again) { final('held', 'superseded', `:no_entry_sign: *Not sent:* ${pressed}, but <@${poster}> already posted again (${fmt(n0(again.created_at), tz)}), so this held reply was dropped.`, `Send now pressed by ${who}${atTime}: not sent (a newer reply went instead).`); return out; }\n}\nout.push({ json: Object.assign({}, base, { op: 'send', reason: 'send_now', note: ` (Send now by ${who}${tagP ? '; reply from' + tagP : ''})` }) });\nsettle(`📤 Send now pressed by ${who}${atTime}. The result is posted below.`);\nreturn out;\n} catch (err) { tell('Something went wrong with this button, so nothing was sent. Please try again, or post the reply again.'); return out; }\n"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Button Decide",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1520,
+        1504
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().map((i, idx) => ({ json: i.json, pairedItem: { item: idx } })).filter(x => x.json.op === 'send' || x.json.op === 'final');\n"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Button Main",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1744,
+        1424
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().filter(i => i.json.op === 'tell');\n"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Button Tell Ops",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1744,
+        1584
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "YOUR_GOOGLE_FILE_ID",
+      "name": "Tell Clicker",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1968,
+        1584
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().filter(i => i.json.op === 'update');\n"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Notice Update Ops",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1744,
+        1744
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.update",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $json.channel, ts: $json.ts, text: $json.text, blocks: $json.blocks || undefined }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Update Notice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1968,
+        1744
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "columns": {
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "claim_key",
+              "id": "claim_key",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "who",
+              "id": "who",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "action",
+              "id": "action",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "at",
+              "id": "at",
+              "required": false,
+              "type": "number"
+            }
+          ],
+          "value": {
+            "action": "timer",
+            "at": "={{ Date.now() }}",
+            "claim_key": "={{ 'rq:' + $json.row_key }}",
+            "who": "={{ 'timer:' + $execution.id }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Claim Fire",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1520,
+        1200
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "claim_key",
+              "keyValue": "={{ 'rq:' + $('Fire Decide').all()[$itemIndex].json.row_key }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Read Fire Claims",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1744,
+        1200
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fire Winners: Fire Decide's replies, minus any that someone pressed Send now / Cancel on first (wa_send_claims).\nconst ME = 'timer:' + $execution.id;\nconst NOW = Date.now(), STALE = 5 * 60000;\nconst at = x => Number(x.at) || Date.parse(String(x.createdAt || '')) || 0;\nconst claims = $input.all().map(i => i.json || {}).filter(x => x.claim_key && x.id !== undefined && x.id !== null && NOW - at(x) < STALE);\nreturn $('Fire Decide').all().filter(it => {\n  const k = 'rq:' + String((it.json || {}).row_key || '');\n  const cs = claims.filter(x => String(x.claim_key) === k).sort((a, b) => Number(a.id) - Number(b.id));\n  return !cs.length || String(cs[0].who) === ME; // no claim readable: behave as today\n}).map(it => ({ json: it.json }));\n"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Fire Winners",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1968,
+        1200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The queued send handled these replies: take Send now / Cancel off their notices (original text kept).\n// The notice is found in the lead's thread (Read Thread (timer)) by its button block id: rq|<row_key>.\nconst found = {};\ntry { for (const i of $('Read Thread (timer)').all()) for (const m of ((i.json || {}).messages || [])) for (const b of ((m && m.blocks) || [])) if (b && b.type === 'actions' && String(b.block_id || '').startsWith('rq|')) found[String(b.block_id).slice(3)] = m; } catch (e) {}\nconst t = DateTime.fromMillis(Date.now(), { zone: 'Asia/Kolkata' }).toFormat('ccc d LLL, h:mm a') + ' IST';\nreturn $input.all().map(i => i.json || {}).filter(j => j.row_key && found[String(j.row_key)] && j.channel).map(j => {\n  const m = found[String(j.row_key)];\n  const ctx = j.op === 'send' ? `⏰ The queued send took this reply at ${t}. The result is posted below.` : `⏰ Checked at ${t}: not sent. The reason is posted below.`;\n  const sec = (m.blocks || []).find(b => b && b.type === 'section' && b.text);\n  const orig = sec ? String(sec.text.text) : String(m.text || '');\n  return { json: { op: 'update', channel: String(j.channel), ts: String(m.ts), text: ctx, blocks: [].concat(orig ? [{ type: 'section', text: { type: 'mrkdwn', text: orig } }] : [], [{ type: 'context', elements: [{ type: 'mrkdwn', text: ctx }] }]) } };\n});\n"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Fire Notice Ops",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1968,
+        1344
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"template\" keyword (26 Oct, Teammate): hand it to Geo WA — WhatsApp Follow-up exactly like a Start Follow-up press by the\n// person who posted it. The Follow-up applies every rule the button has and posts the outcome in the lead's thread.\nconst p = $('Prep').first().json;\n// \"hold\" / \"unhold\" (card 167, 16 Nov): same hand-over, handled by Click Decide in the Follow-up.\nconst KW_ACTION = { template: 'wa_start_followup', hold: 'wa_hold', unhold: 'wa_unhold' };\nif (!KW_ACTION[p.kind]) return [];\nreturn [{ json: { kind: 'action', actionId: KW_ACTION[p.kind], value: String($json.phone || ''), clicker: String(p.poster || ''), channel: String(p.channel || ''), msgTs: '', responseUrl: '', via: 'keyword', threadTs: String(p.threadKey || ''), keywordTs: String(p.posted_ts || '') } }];\n"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Template Keyword",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "workflowInputs": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [],
+          "value": {}
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "YOUR_GOOGLE_FILE_ID",
+      "name": "Run Geo WA Follow-up",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1568,
+        160
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"picked\" keyword (1 Nov, the team): hand it to DD Lead Bot — Button Handler exactly like a Pick this lead press by the\n// person who posted it. Works for every lead thread, with or without a WhatsApp number. Nothing is sent to the lead.\nreturn $input.all().map(i => i.json || {}).filter(p => p.kind === 'picked').map(p => ({ json: { via: 'keyword', clicker: String(p.poster || ''), channel: String(p.channel || ''), threadTs: String(p.threadKey || ''), keywordTs: String(p.posted_ts || ''), source: String(p.source || '') } }));\n"
+      },
+      "id": "picked_kw",
+      "name": "Picked Keyword",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        912,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "workflowInputs": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [],
+          "value": {}
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "run_bh_picked",
+      "name": "Run Button Handler (picked)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1136,
+        640
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// card 162: `call` alone -> send the lead the time list; `call 5pm tomorrow` -> the team sets the time (India time).\nconst p = $('Prep').first().json;\nif (p.kind !== 'call') return [];\nconst base = { src: 'keyword', phone: String($json.phone || ''), threadTs: String(p.threadKey || ''), channel: String(p.channel || ''), poster: String(p.poster || ''), keywordTs: String(p.posted_ts || '') };\nconst when = String(p.when || '').trim();\nif (!when) return [{ json: base }];\nconst bad = m => [{ json: Object.assign({}, base, { err: m }) }];\nconst t = ' ' + when.toLowerCase().replace(/,/g, ' ').replace(/\\s+/g, ' ') + ' ';\nconst now = DateTime.now().setZone('Asia/Kolkata');\nlet hh = null, mm = 0, ap = '';\nlet m = t.match(/\\s(\\d{1,2})[:.](\\d{2})\\s*(am|pm)?(?=\\s)/);\nif (m) { hh = +m[1]; mm = +m[2]; ap = m[3] || ''; }\nelse if ((m = t.match(/\\s(\\d{1,2})\\s*(am|pm)(?=\\s)/))) { hh = +m[1]; ap = m[2]; }\nelse if (/\\snoon\\s/.test(t)) { hh = 12; ap = 'pm'; }\nif (hh === null) return bad('I could not find a time in `call ' + when + '`. Try `call 5pm tomorrow` or `call 17:30 fri` (India time).');\nif (ap === 'pm') hh = hh % 12 + 12; else if (ap === 'am') hh = hh % 12; else if (hh >= 1 && hh <= 7) hh += 12;\nif (hh > 23 || mm > 59) return bad('That time does not look right: `call ' + when + '`. Try `call 5pm tomorrow`.');\nconst MON = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'], WD = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];\nconst earliest = now.plus({ minutes: 30 });\nconst at = d => d.set({ hour: hh, minute: mm, second: 0, millisecond: 0 });\nlet slot = null;\nconst md = t.match(/\\s(\\d{1,2})(?:st|nd|rd|th)?\\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*(?=\\s)/) || null;\nconst dm = md ? null : t.match(/\\s(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\s+(\\d{1,2})(?:st|nd|rd|th)?(?=\\s)/);\nconst wd = t.match(/\\s(mon|tue|wed|thu|fri|sat|sun)[a-z]*(?=\\s)/);\nif (md || dm) {\n  const day = md ? +md[1] : +dm[2], mon = MON.indexOf(md ? md[2] : dm[1]) + 1;\n  let d = DateTime.fromObject({ year: now.year, month: mon, day }, { zone: 'Asia/Kolkata' });\n  if (!d.isValid) return bad('I could not read the date in `call ' + when + '`.');\n  slot = at(d); if (slot < earliest) slot = at(d.plus({ years: 1 }));\n} else if (/\\s(tomorrow|tmrw|tmr)\\s/.test(t)) slot = at(now.startOf('day').plus({ days: 1 }));\nelse if (/\\stoday\\s/.test(t)) slot = at(now.startOf('day'));\nelse if (wd) { const want = WD.indexOf(wd[1]) + 1; for (let k = 0; k < 8; k++) { const d = at(now.startOf('day').plus({ days: k })); if (d.weekday === want && d >= earliest) { slot = d; break; } } }\nelse { slot = at(now.startOf('day')); if (slot < earliest) slot = at(now.startOf('day').plus({ days: 1 })); }\nif (!slot || !slot.isValid) return bad('I could not work out a time from `call ' + when + '`.');\nif (slot < earliest) return bad('That time (' + slot.toFormat('ccc d LLL, h:mm a') + ' IST) is in the past or less than 30 minutes away. Try a later time.');\nconst hr = slot.hour + slot.minute / 60;\nif (hr < 8 || hr > 22.5) return bad(slot.toFormat('ccc d LLL, h:mm a') + ' IST is outside our window (calls start between 8:00 AM and 10:30 PM IST). Try another time.');\nif (slot > now.plus({ days: 30 })) return bad('That is more than 30 days away. Please check the date.');\nreturn [{ json: { from: base.phone, name: '', phoneNumberId: '', btnId: 'ct_' + Math.round(slot.toMillis() / 1000), rawText: '', channel: base.channel, existing_ts: base.threadTs, match_note: '', via: 'team', poster: base.poster } }];"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Call Keyword",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        -48
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Run Call Requests",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1568,
+        -48
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "k",
+              "leftValue": "={{ $json.once_key }}",
+              "operator": {
+                "operation": "notEmpty",
+                "singleValue": true,
+                "type": "string"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          }
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Keyword Once?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        800,
+        912
+      ]
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "columns": {
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "claim_key",
+              "id": "claim_key",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "who",
+              "id": "who",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "action",
+              "id": "action",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "at",
+              "id": "at",
+              "required": false,
+              "type": "number"
+            }
+          ],
+          "value": {
+            "action": "={{ 'kw_' + $json.kind }}",
+            "at": "={{ Date.now() }}",
+            "claim_key": "={{ $json.once_key }}",
+            "who": "={{ $json.poster + ':' + $execution.id }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Claim Keyword",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        992,
+        912
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "claim_key",
+              "keyValue": "={{ $('Prep').first().json.once_key }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Read Keyword Claims",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1200,
+        912
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// card 175 (20 Nov, the team): one Slack post = one keyword action, even when Slack delivers it again (retry).\n// Every delivery claims kw:<channel>:<ts> in wa_send_claims; only the delivery with the lowest claim id goes on.\n// If the claims can't be read, it goes on (the Button Handler's pick lock still stops a double pick).\nconst p = $('Prep').first().json;\nconst key = String(p.once_key || '');\nconst ME = String(p.poster || '') + ':' + $execution.id;\nconst rows = $('Read Keyword Claims').all().map(i => i.json || {})\n  .filter(x => String(x.claim_key || '') === key && x.id !== undefined && x.id !== null)\n  .sort((a, b) => Number(a.id) - Number(b.id));\nif (rows.length && String(rows[0].who || '') !== ME) return [];\nreturn [{ json: p }];\n"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "First Keyword Post",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1392,
+        912
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fails the run when any message before it failed to send, so Ops — Error Alert fires.\n// The sends keep \"continue on error\", so everyone else still gets their message first.\nconst all = $input.all();\nconst failed = all.filter(i => i.json && i.json.error);\nif (failed.length) {\n  const e = failed[0].json.error;\n  throw new Error(failed.length + ' of ' + all.length + ' sends failed in \"' + $prevNode.name + '\": ' + String((e && e.message) || e).slice(0, 200));\n}\nreturn [];"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Fail if any send failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3292,
+        1944
+      ]
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "README",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -480
+      ],
+      "parameters": {
+        "content": "## WhatsApp Intake — Slack Reply Out (Half B)\nA closer's `reply:` in a lead's Slack thread goes out to the lead on WhatsApp; outside the lead's hours or window it is queued, and the thread says what happened.",
+        "height": 180,
+        "width": 520
+      }
+    }
+  ],
+  "connections": {
+    "Build Send": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Send To Lead",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Find Phone": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Have Phone?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Is Verify?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Respond Challenge",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Respond OK",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Respond OK": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Prep",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Slack Webhook": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Is Verify?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Get Root": {
+      "main": [
+        [
+          {
+            "node": "Confirm In Thread",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Have Phone?": {
+      "main": [
+        [
+          {
+            "node": "Load WA State",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Template Keyword",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Call Keyword",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Settings": {
+      "main": [
+        [
+          {
+            "node": "Load Links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Links": {
+      "main": [
+        [
+          {
+            "node": "Load Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Log": {
+      "main": [
+        [
+          {
+            "node": "Read Thread",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send now?": {
+      "main": [
+        [
+          {
+            "node": "Build Send",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Old notice?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Old notice?": {
+      "main": [
+        [
+          {
+            "node": "Post Blocked Notice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post Queue Notice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Queue Notice": {
+      "main": [
+        [
+          {
+            "node": "Notice Row Data",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fail if any send failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notice Row Data": {
+      "main": [
+        [
+          {
+            "node": "Save Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sent Row Data": {
+      "main": [
+        [
+          {
+            "node": "Save Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every minute (queued replies)": {
+      "main": [
+        [
+          {
+            "node": "Load Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Queue": {
+      "main": [
+        [
+          {
+            "node": "Due Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Due Rows": {
+      "main": [
+        [
+          {
+            "node": "Read Thread (timer)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Thread (timer)": {
+      "main": [
+        [
+          {
+            "node": "Load Settings (timer)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Settings (timer)": {
+      "main": [
+        [
+          {
+            "node": "Load WA State (timer)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Thread": {
+      "main": [
+        [
+          {
+            "node": "Send Decide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Decide": {
+      "main": [
+        [
+          {
+            "node": "Send now?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load WA State (timer)": {
+      "main": [
+        [
+          {
+            "node": "Fire Decide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load WA State": {
+      "main": [
+        [
+          {
+            "node": "Load Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send To Lead": {
+      "main": [
+        [
+          {
+            "node": "Sent Row",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fail if any send failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sent Row": {
+      "main": [
+        [
+          {
+            "node": "Get Root",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm In Thread": {
+      "main": [
+        [
+          {
+            "node": "Sent Row Data",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fail if any send failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Called by Button Handler": {
+      "main": [
+        [
+          {
+            "node": "Claim Button",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Button": {
+      "main": [
+        [
+          {
+            "node": "Read Button Claims",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Button Claims": {
+      "main": [
+        [
+          {
+            "node": "Load Log (button)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Log (button)": {
+      "main": [
+        [
+          {
+            "node": "Load Settings (button)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Settings (button)": {
+      "main": [
+        [
+          {
+            "node": "Load WA State (button)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load WA State (button)": {
+      "main": [
+        [
+          {
+            "node": "Read Thread (button)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Thread (button)": {
+      "main": [
+        [
+          {
+            "node": "Button Decide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Button Decide": {
+      "main": [
+        [
+          {
+            "node": "Button Main",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Button Tell Ops",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Notice Update Ops",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Button Main": {
+      "main": [
+        [
+          {
+            "node": "Send now?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Button Tell Ops": {
+      "main": [
+        [
+          {
+            "node": "Tell Clicker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notice Update Ops": {
+      "main": [
+        [
+          {
+            "node": "Update Notice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fire Decide": {
+      "main": [
+        [
+          {
+            "node": "Claim Fire",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Fire": {
+      "main": [
+        [
+          {
+            "node": "Read Fire Claims",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Fire Claims": {
+      "main": [
+        [
+          {
+            "node": "Fire Winners",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fire Winners": {
+      "main": [
+        [
+          {
+            "node": "Send now?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fire Notice Ops",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fire Notice Ops": {
+      "main": [
+        [
+          {
+            "node": "Update Notice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Template Keyword": {
+      "main": [
+        [
+          {
+            "node": "Run Geo WA Follow-up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Picked Keyword": {
+      "main": [
+        [
+          {
+            "node": "Run Button Handler (picked)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Keyword": {
+      "main": [
+        [
+          {
+            "node": "Run Call Requests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prep": {
+      "main": [
+        [
+          {
+            "node": "Keyword Once?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keyword Once?": {
+      "main": [
+        [
+          {
+            "node": "Claim Keyword",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Find Phone",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Picked Keyword",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Keyword": {
+      "main": [
+        [
+          {
+            "node": "Read Keyword Claims",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Keyword Claims": {
+      "main": [
+        [
+          {
+            "node": "First Keyword Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First Keyword Post": {
+      "main": [
+        [
+          {
+            "node": "Find Phone",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Picked Keyword",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Blocked Notice": {
+      "main": [
+        [
+          {
+            "node": "Fail if any send failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tell Clicker": {
+      "main": [
+        [
+          {
+            "node": "Fail if any send failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Notice": {
+      "main": [
+        [
+          {
+            "node": "Fail if any send failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {},
+  "tags": []
+}

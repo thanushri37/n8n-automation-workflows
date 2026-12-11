@@ -1,0 +1,1651 @@
+{
+  "name": "WhatsApp Intake — Lead Funnel",
+  "nodes": [
+    {
+      "parameters": {
+        "multipleMethods": true,
+        "path": "whatsapp-intake",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "wh_meta_in",
+      "name": "Webhook",
+      "position": [
+        -48,
+        304
+      ],
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.query[\"hub.challenge\"] }}",
+        "options": {}
+      },
+      "id": "resp_challenge",
+      "name": "Respond Challenge",
+      "position": [
+        192,
+        160
+      ],
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "EVENT_RECEIVED",
+        "options": {}
+      },
+      "id": "resp_ack",
+      "name": "Ack 200",
+      "position": [
+        192,
+        448
+      ],
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5
+    },
+    {
+      "parameters": {
+        "jsCode": "const __in = $('Ack 200').first().json; // card 185: Load Block List now sits between Ack 200 and Parse\nconst value = (__in.body && __in.body.entry && __in.body.entry[0] && __in.body.entry[0].changes && __in.body.entry[0].changes[0] && __in.body.entry[0].changes[0].value) || {};\nconst msg = value.messages && value.messages[0];\nif (!msg) { return []; }\nconst c0 = (value.contacts && value.contacts[0]) || {};\nlet from = String(msg.from || c0.wa_id || '');\n// Malaysian form numbers typed without +60 (e.g. PHONE_NUMBER, 28 Oct): add 60 when the form says Country: MY or the WhatsApp user id starts with MY.\nconst myFix = function(p, text, uid){ if (!p || p.indexOf('60') === 0) return p; if (!/Country:\\s*MY\\b/i.test(String(text || '')) && String(uid || '').indexOf('MY.') !== 0) return p; const l = p.replace(/^0/, ''); return /^1\\d{7,9}$/.test(l) ? '60' + l : p; };\n// Card 177 (25 Nov, the team): WhatsApp username leads. Meta hides their phone number and gives a WhatsApp account id\n// (e.g. MY.YOUR_WA_PHONE_NUMBER_ID). A pre-filled \"Phone number:\" shorter than its country allows (Teammate Teammate: +PHONE_NUMBER,\n// form +PHONE_NUMBER) is never used; the account id is used instead, and the send steps address it as `recipient`.\nconst PHONE_MIN = { '971': 12, '966': 12, '974': 11, '968': 11, '965': 11, '973': 11, '960': 10, '91': 12, '60': 11, '65': 10, '44': 12, '61': 11, '64': 10, '1': 11 };\nconst tooShort = function(p){ p = String(p || ''); if (p.length < 8) return true; const k = Object.keys(PHONE_MIN).sort(function(a, b){ return b.length - a.length; }).find(function(c){ return p.indexOf(c) === 0; }); return p.length < (k ? PHONE_MIN[k] : 10); };\nconst isBsuid = function(v){ return /^[A-Z]{2,3}\\.\\d{6,}$/.test(String(v == null ? '' : v).trim()); };\nconst waKey = function(v){ return isBsuid(v) ? String(v).trim() : String(v == null ? '' : v).replace(/\\D/g, ''); };\nlet prefillShort = '';\n// Card 180 (25 Nov, the team): Teammate Teammate, 24 Nov. A username lead's chat is with their WhatsApp account, even when\n// their message has their full phone number: free replies to that number fail with 131047. So the account id is always the\n// address; the typed number (prefillPhone) is only used to find their form card.\nlet prefillPhone = '';\n// WhatsApp username leads: Meta leaves out the phone. Read it from the form's pre-filled \"Phone number:\" line,\n// otherwise fall back to their WhatsApp user id so their messages still share one thread.\nif (!from) { const pm = String((msg.text && msg.text.body) || '').match(/Phone number:\\s*([+\\d][\\d\\s().-]{6,})/i); if (pm) { from = pm[1].replace(/\\D/g, ''); if (from.indexOf('00') === 0) from = from.slice(2); for (const cc of ['971', '966', '974', '968', '965', '973', '880', '234', '254', '353', '977', '60', '44', '61', '62', '63', '64', '92', '94', '27', '20', '49', '33', '31', '81', '66', '84', '65']) { if (from.indexOf(cc + '0') === 0) { from = cc + from.slice(cc.length + 1); break; } } from = myFix(from, msg.text && msg.text.body, msg.from_user_id || c0.user_id); if (tooShort(from)) { prefillShort = from; from = ''; } else if (msg.from_user_id || c0.user_id) { prefillPhone = from; from = ''; } } }\nif (!from) from = String(msg.from_user_id || c0.user_id || '');\n// Blocked numbers (26 Oct, the team): messages from these numbers are dropped here, so nothing is posted in Slack and the\n// bot sends them nothing. Last 9 digits are compared. To unblock, remove the number from this list.\n// Card 185 (9 Dec): the list lives in geo_wa_settings, key BLOCKED_NUMBERS (read by Load Block List), shared with the Geo WA Follow-up.\nlet BLOCKED = []; try { const r = $('Load Block List').all().map(function(i){ return i.json || {}; }).find(function(j){ return String(j.key || '').trim() === 'BLOCKED_NUMBERS'; }); if (r) BLOCKED = String(r.value || '').split(',').map(function(x){ return x.replace(/\\D/g, ''); }).filter(function(x){ return x.length >= 9; }); } catch (e) { BLOCKED = []; }\nif (BLOCKED.some(function(b){ const d = String(from).replace(/\\D/g, ''); return d.length >= 9 && d.slice(-9) === b.slice(-9); })) { return []; }\nconst phoneNumberId = value.metadata && value.metadata.phone_number_id;\nconst name = (value.contacts && value.contacts[0] && value.contacts[0].profile && value.contacts[0].profile.name) || 'there';\nlet btnId = null, btnTitle = '';\nif (msg.type === 'interactive' && msg.interactive) {\n  if (msg.interactive.button_reply) { btnId = msg.interactive.button_reply.id; btnTitle = msg.interactive.button_reply.title; }\n  else if (msg.interactive.list_reply) { btnId = msg.interactive.list_reply.id; btnTitle = msg.interactive.list_reply.title; }\n}\n// Geo WA templates (opener, Template A, Template B): show the tapped button's label in the thread. The opener's\n// Working / Studying taps use the existing segment step (\"Great. How would you like to continue?\" with\n// Talk to an advisor / View program details / Register now), same as a College student / Working professional tap.\n// Every other message and button is parsed exactly as before.\nif (msg.type === 'button' && msg.button && ['next_details|pro', 'next_details|college', 'wa_yes', 'wa_notnow', 'wa_keepopen', 'wa_closeit'].includes(String(msg.button.payload || ''))) {\n  btnTitle = String(msg.button.text || '');\n  if (String(msg.button.payload).indexOf('next_details|') === 0) btnId = 'seg_' + String(msg.button.payload).split('|')[1];\n}\n// Not plain text (3 Nov, the team: Teammate Teammate's \"(no text)\" lines were a 👍 reaction, a photo album and two photos, one\n// with a caption): say what WhatsApp sent, with any caption, so the team can tell a screenshot that needs answering from a\n// sticker. Photos, voice notes and files never reach Slack, so the team has to ask the lead in words about them.\nconst mediaText = function(m){\n  const cap = function(o){ const c = String((o && o.caption) || '').trim(); return c ? ' Caption: \"' + c + '\"' : ''; };\n  const ASK = ' (it does not reach Slack; ask them in words if you need it)';\n  const t = String(m.type || '');\n  // Photos and documents (10 Nov, card 20): the file itself is attached in the thread right below this line.\n  if (t === 'image') return '[sent a photo, attached below]' + cap(m.image);\n  if (t === 'video') return '[sent a video' + ASK + ']' + cap(m.video);\n  if (t === 'audio') return '[sent a ' + (m.audio && m.audio.voice ? 'voice note' : 'audio file') + ASK + ']';\n  if (t === 'document') { const fn = String((m.document && m.document.filename) || '').trim(); return '[sent a document' + (fn ? ' \"' + fn + '\"' : '') + ', attached below]' + cap(m.document); }\n  if (t === 'sticker') return '[sent a sticker]';\n  if (t === 'reaction') { const e = String((m.reaction && m.reaction.emoji) || ''); return e ? '[reacted ' + e + ' to one of our messages]' : '[removed their reaction to one of our messages]'; }\n  if (t === 'location') { const l = m.location || {}; return '[shared a location: ' + ([l.name, l.address].filter(Boolean).join(', ') || (l.latitude + ', ' + l.longitude)) + ']'; }\n  if (t === 'contacts') { const c = (m.contacts || [])[0] || {}; const nm = (c.name && (c.name.formatted_name || c.name.first_name)) || 'a contact'; const ph = ((c.phones || [])[0] || {}).phone || ''; return '[shared a contact: ' + nm + (ph ? ' ' + ph : '') + ']'; }\n  if (t === 'button' && m.button && m.button.text) return String(m.button.text);\n  if (t === 'unsupported') { const u = String((m.unsupported && (m.unsupported.type || m.unsupported.raw_type)) || ''); return u === 'album' ? '[sent several photos together (an album); WhatsApp does not pass the album itself to us, any photos in it show up below]' : '[sent a message WhatsApp does not pass on to us' + (u ? ' (' + u + ')' : '') + '; ask them in words]'; }\n  return t && t !== 'text' ? '[sent a message of type \"' + t + '\"]' : '';\n};\nconst rawText = (msg.text && msg.text.body) || btnTitle || mediaText(msg) || '(no text)';\n// Photo or document: keep WhatsApp's media id so the Attach steps after the Slack post can download it and upload the file.\nconst md = (msg.type === 'image' && msg.image) || (msg.type === 'document' && msg.document) || null;\nconst media = md && md.id ? { mediaId: String(md.id), mediaKind: msg.type, mediaMime: String(md.mime_type || ''), mediaFile: String(md.filename || ''), mediaCaption: String(md.caption || '').trim(), msgTime: Number(msg.timestamp || 0) * 1000 } : {};\n// Card 166 (12 Nov): WhatsApp's own message id, so a repeat delivery of the same event (Meta webhook retry) is dropped by First Delivery?.\nconst msgId = String(msg.id || '');\nreturn [{ json: Object.assign({ from: from, prefillShort: prefillShort, prefillPhone: prefillPhone, phoneNumberId: phoneNumberId, name: name, btnId: btnId, rawText: rawText, msgId: msgId }, media) }];"
+      },
+      "id": "parse_code",
+      "name": "Parse",
+      "position": [
+        384,
+        448
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_N8N_ID",
+          "mode": "id"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "=phone",
+              "keyValue": "={{ $json.from }}"
+            }
+          ]
+        }
+      },
+      "alwaysOutputData": true,
+      "id": "find_thread",
+      "name": "Find Thread",
+      "position": [
+        592,
+        448
+      ],
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $('Find Thread').all().map(function(i){ return i.json; }).filter(function(r){ return r && r.phone; });\nlet existing = '';\nfor (let k = 0; k < rows.length; k++) { if (rows[k].thread_ts) { existing = String(rows[k].thread_ts); break; } }\nconst p = $('Parse').first().json;\nlet matchNote = '';\n// Every lead, +91 included (there is no India form, 22 Oct): no WhatsApp thread yet but the form card exists -> use the\n// form card, so each lead has one thread\nif (!existing && /^\\d{8,}$/.test(String(p.from))) {\n  const k9 = String(p.from).slice(-9);\n  let ls = []; try { ls = $('Lead Cards (geo)').all().map(function(i){ return i.json || {}; }); } catch (e) { ls = []; }\n  for (let q = ls.length - 1; q >= 0; q--) {\n    const r = ls[q]; const ph = String(r.Phone || '').replace(/\\D/g, ''); const ts = String(r.SlackTS || '').replace(/^ts:/, '');\n    if (ph.length >= 9 && ph.slice(-9) === k9 && /^\\d+\\.\\d+$/.test(ts) && (!r.Channel || String(r.Channel) === 'C_CHANNEL_ID')) { existing = ts; break; }\n  }\n  // The lead messages from a different number than their form. Use their form card when (1) the number is a verified\n  // link, or (2) this message has the exact phone or email from exactly one geo form card. Never by name or time.\n  // +91 form cards are used too: +91 is a phone code, not a market.\n  const dg = function(v){ return String(v || '').replace(/\\D/g, ''); };\n  const cardOf = function(test){ for (let q = ls.length - 1; q >= 0; q--) { const r = ls[q]; const ph = dg(r.Phone); const ts = String(r.SlackTS || '').replace(/^ts:/, ''); if (ph.length >= 9 && /^\\d+\\.\\d+$/.test(ts) && (!r.Channel || String(r.Channel) === 'C_CHANNEL_ID') && test(r, ph)) return { ts: ts, key: ph.slice(-9) }; } return null; };\n  if (!existing) {\n    let lk = []; try { lk = $('Load Links (geo)').all().map(function(i){ return i.json || {}; }); } catch (e) { lk = []; }\n    for (let q = lk.length - 1; q >= 0 && !existing; q--) {\n      const l = lk[q]; const wa = dg(l.wa_phone), f = dg(l.form_phone);\n      if (l.link_status === 'verified' && wa.length >= 9 && f.length >= 9 && wa.slice(-9) === k9) { const c = cardOf(function(r, ph){ return ph.slice(-9) === f.slice(-9); }); if (c) existing = c.ts; }\n    }\n  }\n  if (!existing && !p.btnId) {\n    const t = String(p.rawText || '');\n    let fp = dg((t.match(/Phone number:\\s*([+\\d][\\d\\s().-]{6,})/i) || [])[1]); if (fp.indexOf('00') === 0) fp = fp.slice(2);\n    const fm = (((t.match(/Email:\\s*(?:<mailto:[^|>]*\\|)?([^\\s<>|]+@[^\\s<>|]+)/i) || [])[1]) || '').toLowerCase().replace(/[>.,;:]+$/, '');\n    // The phone in the message is the lead's own WhatsApp number: their form card is usually just not posted yet (the form\n    // card comes a few seconds after the message), and the normal Door A step links it. Nothing to match, no note.\n    if ((fp.length >= 8 || fm) && !(fp.length >= 9 && fp.slice(-9) === k9)) {\n      const keys = {}; let pick = null, india = false;\n      for (let q = ls.length - 1; q >= 0; q--) {\n        const r = ls[q]; const ph = dg(r.Phone);\n        const hit = (fp.length >= 8 && ph.length >= 9 && ph.slice(-9) === fp.slice(-9)) || (fm && String(r.Email || '').trim().toLowerCase() === fm);\n        if (!hit) continue;\n        const c = cardOf(function(x){ return x === r; });\n        if (c) { keys[c.key] = true; if (!pick) pick = c; }\n        else if (ph.indexOf('91') === 0) india = true;\n      }\n      const n = Object.keys(keys).length;\n      if (n === 1 && pick) existing = pick.ts;\n      else if (n > 1) { // two or more form cards match: ask the team. No match: no note (usually the form card is not posted yet)\n        const what = [fp.length >= 8 ? 'phone +' + fp : '', fm ? 'email ' + fm : ''].filter(Boolean).join(' and ');\n        matchNote = ':mag: This message lists ' + what + ', but ' + (n ? 'more than one form card matches it' : 'no form card matches it exactly') + ', so it was not linked to a form card. If you know which form card this lead belongs to, tell <@U_USER_ID> so the numbers can be linked (one thread per lead).';\n      }\n    }\n  }\n}\nconst isBsuid = function(v){ return /^[A-Z]{2,3}\\.\\d{6,}$/.test(String(v == null ? '' : v).trim()); };\n// Card 177 (25 Nov): a WhatsApp username lead (account id, no phone). Use their form card when (1) the account id is a\n// verified link, or (2) this message has the exact email of exactly one geo form card. No single match: a new thread, with a\n// note when the number in their message was too short to use. Never by name or time.\n// Card 180 (30 Nov, Teammate Teammate): a button tap from a linked account also goes to the form thread (it opened a second thread).\nif (!existing && isBsuid(p.from)) {\n  const dg = function(v){ return String(v || '').replace(/\\D/g, ''); };\n  let ls = []; try { ls = $('Lead Cards (geo)').all().map(function(i){ return i.json || {}; }); } catch (e) { ls = []; }\n  let lk = []; try { lk = $('Load Links (geo)').all().map(function(i){ return i.json || {}; }); } catch (e) { lk = []; }\n  const tsOf = function(r){ return String(r.SlackTS || '').replace(/^ts:/, ''); };\n  const okCard = function(r){ return dg(r.Phone).length >= 9 && /^\\d+\\.\\d+$/.test(tsOf(r)) && (!r.Channel || String(r.Channel) === 'C_CHANNEL_ID'); };\n  for (let q = lk.length - 1; q >= 0 && !existing; q--) { const l = lk[q]; if (l.link_status === 'verified' && String(l.wa_phone || '').trim() === String(p.from)) { const f = dg(l.form_phone); for (let k = ls.length - 1; k >= 0; k--) { const r = ls[k]; if (okCard(r) && f.length >= 9 && dg(r.Phone).slice(-9) === f.slice(-9)) { existing = tsOf(r); break; } } } }\n  if (!existing && !p.btnId) {\n    const fm = (((String(p.rawText || '').match(/Email:\\s*(?:<mailto:[^|>]*\\|)?([^\\s<>|]+@[^\\s<>|]+)/i) || [])[1]) || '').toLowerCase().replace(/[>.,;:]+$/, '');\n    const hit = {}; if (fm) for (let k = ls.length - 1; k >= 0; k--) { const r = ls[k]; if (okCard(r) && String(r.Email || '').trim().toLowerCase() === fm && !hit[dg(r.Phone).slice(-9)]) hit[dg(r.Phone).slice(-9)] = tsOf(r); }\n    // Card 180: or the exact full phone number in their message (the form's phone)\n    const pp = dg(p.prefillPhone); if (pp.length >= 9) for (let k = ls.length - 1; k >= 0; k--) { const r = ls[k]; if (okCard(r) && dg(r.Phone).slice(-9) === pp.slice(-9) && !hit[pp.slice(-9)]) hit[pp.slice(-9)] = tsOf(r); }\n    const ks = Object.keys(hit);\n    if (ks.length === 1) existing = hit[ks[0]];\n    else if (p.prefillShort) matchNote = ':warning: WhatsApp did not give us this lead\\'s phone number, and the number in their message (+' + p.prefillShort + ') is too short to be real, so replies go to their WhatsApp account instead. ' + (ks.length > 1 ? 'More than one form card has their email, so' : 'No form card has their email yet, so') + ' this thread is not linked to a form card. If you know which lead this is, tell <@U_USER_ID>.';\n  }\n}\nreturn [{ json: { from: p.from, name: p.name, phoneNumberId: p.phoneNumberId, btnId: p.btnId, rawText: p.rawText, channel: 'C_CHANNEL_ID', existing_ts: existing, match_note: matchNote } }];"
+      },
+      "id": "pick_thread",
+      "name": "Pick Thread",
+      "position": [
+        784,
+        448
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $json;\nconst from = j.from, name = j.name, btnId = j.btnId, rawText = j.rawText, existing_ts = j.existing_ts;\n// ---- PRICING VARIANTS -------------------------------------------------\nconst PDF_INR = 'https://drive.google.com/file/d/YOUR_GOOGLE_FILE_ID/view?usp=drive_link';\nconst PDF_USD = 'https://go.example.com/Partner-program'; // short link (29 Oct, the team); was the Drive $XXX PDF\nconst PRICING = {\n  inr: { price: '₹X,XXX', pdf: PDF_INR, label: 'India ₹X,XXX PDF' },\n  usd: { price: '$XXX',    pdf: PDF_USD, label: 'Program Details ($XXX)' }\n};\n// TESTING ONLY: last 10 digits of internal test phones that should get the $XXX version. Keep [] in normal use.\nconst TEST_USD_NUMBERS = [];\n// Card 185 (9 Dec): the one ₹X,XXX exception (Teammate, 22 Oct) is removed; every lead gets the $XXX Program Details.\nfunction pickVariant(phone) {\n  const p = String(phone || '').replace(/\\D/g, '');\n  for (const n of TEST_USD_NUMBERS) {\n    const t = String(n).replace(/\\D/g, '').slice(-10);\n    if (t.length === 10 && p.slice(-10) === t) return 'usd';\n  }\n  // Every lead gets the International $XXX PDF, +91 included: the PDF follows the form's market (one international form),\n  // never the phone code. The ₹X,XXX price is never sent automatically; the team offers it in conversation.\n  return 'usd';\n}\n// A WhatsApp number linked (geo_wa_links, verified) to an international form gets that form's market: the $XXX PDF, even\n// when the WhatsApp number is +91 (Teammate, 21 Oct: Qatar ad, Indian WhatsApp). It only ever switches to $XXX never to ₹.\nlet linkedGeo = false;\ntry { const k9 = String(from || '').replace(/\\D/g, '').slice(-9); linkedGeo = k9.length === 9 && $('Load Links (geo)').all().some(function(i){ const l = i.json || {}; const w = String(l.wa_phone || '').replace(/\\D/g, ''), f = String(l.form_phone || '').replace(/\\D/g, ''); return l.link_status === 'verified' && w.length >= 9 && w.slice(-9) === k9 && f.length >= 8 && f.indexOf('91') !== 0; }); } catch (e) { linkedGeo = false; }\nconst V = PRICING[linkedGeo ? 'usd' : pickVariant(from)];\n// -----------------------------------------------------------------------\nconst REGISTER_FORM = 'https://go.example.com/Partner-register'; // short link (29 Oct, the team); was the Google Form URL\nconst SEG_LABEL = { college: 'College student', fresher: 'Fresher', pro: 'Working professional' };\nconst btns = function(b, opts){ return { type: 'button', body: { text: b }, action: { buttons: opts.map(function(o){ return { type: 'reply', reply: { id: o.id, title: o.title } }; }) } }; };\nlet interactive = null, text = null, threadText = name + ': ' + rawText, doSend = false;\nif (btnId && btnId.indexOf('seg_') === 0) {\n  const seg = btnId.substring(4);\n  // Card 184 (4 Dec, the team): a WhatsApp-only lead (no form: no lead id or email on their geo_wa_state row, no form card,\n  // no verified link) is also asked for their name and email in this same message. Inbound Decide (Follow-up) saves the reply.\n  let askMail = false;\n  try {\n    const k9 = String(from || '').replace(/\\D/g, '').slice(-9), bs = /^[A-Z]{2,3}\\.\\d{6,}$/.test(String(from || '').trim());\n    const st = $('WA Window (geo)').all().map(function(i){ return i.json || {}; }).filter(function(x){ return x.phone; });\n    const hasRec = st.some(function(x){ return String(x.lead_id || '').trim() || String(x.email || '').trim(); });\n    const card = !bs && k9.length === 9 && $('Lead Cards (geo)').all().some(function(i){ const ph = String((i.json || {}).Phone || '').replace(/\\D/g, ''); return ph.length >= 9 && ph.slice(-9) === k9; });\n    const link = $('Load Links (geo)').all().some(function(i){ const l = i.json || {}; if (l.link_status !== 'verified') return false; if (bs) return String(l.wa_phone || '').trim() === String(from).trim(); const w = String(l.wa_phone || '').replace(/\\D/g, ''); return k9.length === 9 && w.length >= 9 && w.slice(-9) === k9; });\n    askMail = !hasRec && !card && !link;\n  } catch (e) { askMail = false; }\n  // 4 Dec, 9:52 PM (the team): a WhatsApp-only lead gets the name + email question first, without the menu buttons. When their\n  // reply has an email, Inbound Decide (Follow-up) saves it and sends the \"How would you like to continue?\" buttons.\n  if (askMail) text = 'Great! Before we continue, please share your name and email, so our team can stay in touch with you.';\n  else interactive = btns('Great. How would you like to continue?', [ { id: 'next_details|' + seg, title: 'View program details' }, { id: 'next_register|' + seg, title: 'Register now' } ]);\n  threadText = name + ' selected: ' + (SEG_LABEL[seg] || seg);\n  doSend = true;\n} else if (btnId && btnId.indexOf('|') > -1) {\n  const parts = btnId.split('|');\n  const action = parts[0];\n  const segLabel = SEG_LABEL[parts[1]] || 'Unknown';\n  if (action === 'next_advisor') { text = 'Perfect. One of our program advisors will call you shortly to walk you through everything. Talk soon!'; threadText = name + ' tapped: Talk to an advisor (' + segLabel + ') -> please call'; }\n  else if (action === 'next_details') { text = 'Here are the complete Program Details (the registration form is inside). Have a read, and reply here with any questions!\\n\\n' + V.pdf; threadText = name + ' tapped: View program details (' + segLabel + ') -> sent ' + V.label; }\n  else if (action === 'next_register') { text = 'Great, let us get you registered! Please complete the registration form here:\\n\\n' + REGISTER_FORM + '\\n\\nOnce your registration is in, we will send your secure payment link right here.'; threadText = name + ' tapped: Register now (' + segLabel + ') -> sent form'; }\n  else { text = 'Thanks!'; threadText = name + ': ' + rawText; }\n  doSend = true;\n} else {\n  threadText = name + ': ' + rawText;\n  if (!existing_ts) {\n    interactive = btns('Hi ' + name + '! Thanks for your interest in the Acme Cybersecurity program.\\n\\nWhich best describes you?', [ { id: 'seg_college', title: 'College student' }, { id: 'seg_fresher', title: 'Fresher' }, { id: 'seg_pro', title: 'Working professional' } ]);\n    doSend = true;\n  } else {\n    doSend = false;\n  }\n}\n// Show the exact message the bot sends, under the lead's action, so closers see what the lead already has\nif (doSend) { const bt = interactive ? (interactive.body.text + '\\n' + interactive.action.buttons.map(function(b){ return '`' + b.reply.title + '`'; }).join('   ')) : text; threadText = threadText + '\\n*Acme:* ' + bt; }\n// Every lead (+91 included): this \"selected\" message is the only qualification message in the thread, so it also shows\n// when the 24-hour WhatsApp window closes (tap time + 24h, same as the Geo WA Follow-up).\nif (btnId && btnId.indexOf('seg_') === 0 && /^\\d{8,}$/.test(String(from))) {\n  const TZ = [['971','Asia/Dubai'],['966','Asia/Riyadh'],['974','Asia/Qatar'],['968','Asia/Muscat'],['965','Asia/Kuwait'],['973','Asia/Bahrain'],['60','Asia/Kuala_Lumpur'],['65','Asia/Singapore'],['44','Europe/London'],['61','Australia/Sydney'],['94','Asia/Colombo'],['977','Asia/Kathmandu'],['880','Asia/Dhaka'],['92','Asia/Karachi'],['49','Europe/Berlin'],['33','Europe/Paris'],['64','Pacific/Auckland'],['27','Africa/Johannesburg'],['353','Europe/Dublin'],['31','Europe/Amsterdam'],['39','Europe/Rome'],['34','Europe/Madrid'],['81','Asia/Tokyo'],['852','Asia/Hong_Kong'],['62','Asia/Jakarta'],['63','Asia/Manila'],['66','Asia/Bangkok'],['20','Africa/Cairo'],['962','Asia/Amman'],['961','Asia/Beirut'],['234','Africa/Lagos'],['254','Africa/Nairobi'],['960','Indian/Maldives'],['52','America/Mexico_City'],['55','America/Sao_Paulo']].sort(function(a, b){ return b[0].length - a[0].length; });\n  let tz = ''; for (let q = 0; q < TZ.length; q++) { if (String(from).indexOf(TZ[q][0]) === 0) { tz = TZ[q][1]; break; } }\n  let t0 = Date.now(); try { const v = $('Ack 200').first().json.body.entry[0].changes[0].value; const mt = Number(v.messages[0].timestamp) * 1000; if (mt > 0) t0 = mt; } catch (e) {}\n  let until = t0 + 24 * 60 * 60000, ad = false;\n  // WhatsApp ad chats (Teammate, 30 Oct): WhatsApp's own end for this chat, saved by the Geo WA Follow-up from our first\n  // message's delivery report, is used when it is later than the 24 hours.\n  try { for (const i of $('WA Window (geo)').all()) { const w = Number((i.json || {}).wa_window_end) || 0; if (w > until + 60 * 60000) { until = w; ad = true; } } } catch (e) {}\n  let when = DateTime.fromMillis(until, { zone: 'Asia/Kolkata' }).toFormat('ccc d LLL, h:mm a') + ' IST';\n  if (tz) when += ' (' + DateTime.fromMillis(until, { zone: tz }).toFormat('h:mm a') + ' ' + tz.split('/').pop().replace(/_/g, ' ') + ')';\n  threadText = threadText + '\\n:stopwatch: Window open until ' + when + (ad ? ', because they came in through a WhatsApp ad (longer than our usual 24 hours).' : '.');\n}\n// A different-number lead whose message lists a phone/email that matched no single form card: say so on the new card\nif (j.match_note && !existing_ts) threadText = threadText + '\\n' + j.match_note;\nlet payload = null;\nif (doSend) {\n  if (interactive) { payload = { messaging_product: 'whatsapp', to: from, type: 'interactive', interactive: interactive }; }\n  else { payload = { messaging_product: 'whatsapp', to: from, type: 'text', text: { body: text, preview_url: true } }; }\n}\nreturn [{ json: { from: from, name: name, phoneNumberId: j.phoneNumberId, channel: j.channel, existing_ts: existing_ts, doSend: doSend, payload: payload, threadText: threadText } }];"
+      },
+      "id": "router_code",
+      "name": "Router",
+      "position": [
+        992,
+        448
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "dosend",
+              "leftValue": "={{ $json.doSend }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "send_if",
+      "name": "Send?",
+      "position": [
+        1200,
+        304
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v22.0/{{ $json.phoneNumberId }}/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "whatsAppApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify(((p) => /^[A-Z]{2,3}\\.\\d{6,}$/.test(String((p && p.to) || '')) ? Object.assign({}, p, { to: undefined, recipient: p.to }) : p)($json.payload)) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "send_wa",
+      "name": "Send WhatsApp",
+      "position": [
+        1424,
+        304
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "hasrow",
+              "leftValue": "={{ $json.existing_ts }}",
+              "operator": {
+                "operation": "notEmpty",
+                "singleValue": true,
+                "type": "string"
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "has_thread",
+      "name": "Has Thread?",
+      "position": [
+        1200,
+        560
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C_CHANNEL_ID",
+          "mode": "id"
+        },
+        "text": "={{ $json.threadText }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "thread_ts": {
+            "replyValues": {
+              "thread_ts": "={{ $json.existing_ts }}"
+            }
+          },
+          "unfurl_links": false,
+          "unfurl_media": false
+        }
+      },
+      "id": "post_existing",
+      "name": "Post In Thread",
+      "position": [
+        1424,
+        480
+      ],
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: 'C_CHANNEL_ID', text: 'New WhatsApp lead', unfurl_links: false, unfurl_media: false, blocks: [ { type: 'section', text: { type: 'mrkdwn', text: 'New WhatsApp lead\\nName: ' + $json.name + '\\nPhone: ' + (/^\\d{8,}$/.test(String($json.from)) ? $json.from + '\\nOpen chat: https://wa.me/' + $json.from : 'hidden (WhatsApp username). Use the form card for this lead.') } }, { type: 'actions', block_id: 'lead_actions', elements: [].concat([ { type: 'button', action_id: 'lead_pick', text: { type: 'plain_text', text: 'Pick this lead', emoji: true }, style: 'primary', value: 'wa:' + $json.from } ], [ { type: 'button', action_id: 'lead_interested', text: { type: 'plain_text', text: 'Interested' }, style: 'primary', value: 'interested' }, { type: 'button', action_id: 'lead_not_interested', text: { type: 'plain_text', text: 'Not interested' }, style: 'danger', value: 'not' } ]) } ] }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "create_root",
+      "name": "Create Root",
+      "position": [
+        1424,
+        640
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "value": "YOUR_N8N_ID",
+          "mode": "id"
+        },
+        "columns": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true,
+          "mappingMode": "defineBelow",
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "phone",
+              "id": "phone",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "thread_ts",
+              "id": "thread_ts",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "channel",
+              "id": "channel",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "value": {
+            "channel": "={{ $('Router').item.json.channel }}",
+            "phone": "={{ $('Router').item.json.from }}",
+            "thread_ts": "={{ $json.message.ts }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "save_thread",
+      "name": "Save Thread",
+      "position": [
+        1648,
+        640
+      ],
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C_CHANNEL_ID",
+          "mode": "id"
+        },
+        "text": "={{ $('Router').item.json.threadText }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "thread_ts": {
+            "replyValues": {
+              "thread_ts": "={{ $('Create Root').item.json.message.ts }}"
+            }
+          },
+          "unfurl_links": false,
+          "unfurl_media": false
+        }
+      },
+      "id": "post_first",
+      "name": "Post First In Thread",
+      "position": [
+        1872,
+        640
+      ],
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "amount": 30,
+        "unit": "minutes"
+      },
+      "id": "wait30",
+      "name": "Wait 30m",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2080,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://slack.com/api/conversations.replies",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "channel",
+              "value": "={{ $('Router').item.json.channel }}"
+            },
+            {
+              "name": "ts",
+              "value": "={{ $('Create Root').item.json.message.ts }}"
+            },
+            {
+              "name": "limit",
+              "value": "50"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "check_replies",
+      "name": "Check Replies",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2304,
+        640
+      ],
+      "onError": "continueRegularOutput",
+      "maxTries": 3,
+      "retryOnFail": true,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "const root = $('Create Root').item.json.message.ts;\nconst msgs = ($json.messages) || [];\nlet human = false;\nfor (const m of msgs) { if (m.ts !== root && !m.bot_id) { human = true; break; } }\nreturn [{ json: { humanReplied: human, channel: $('Router').item.json.channel, ts: root } }];"
+      },
+      "id": "eval_reply",
+      "name": "Eval Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2528,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "nr",
+              "leftValue": "={{ $json.humanReplied }}",
+              "operator": {
+                "operation": "false",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          }
+        },
+        "options": {}
+      },
+      "id": "needs_reminder",
+      "name": "Needs Reminder?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2752,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.channel }}"
+        },
+        "text": "It has been 30 minutes and no one has replied to this lead yet.",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "thread_ts": {
+            "replyValues": {
+              "thread_ts": "={{ $json.ts }}"
+            }
+          },
+          "unfurl_links": false,
+          "unfurl_media": false
+        }
+      },
+      "id": "post_reminder",
+      "name": "Post Reminder",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        2960,
+        560
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "geo_wa_forward",
+      "name": "Forward to Geo WA Follow-up",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        384,
+        288
+      ],
+      "parameters": {
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": false
+        },
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "workflowInputs": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [],
+          "value": {}
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "geo_lead_cards",
+      "name": "Lead Cards (geo)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        688,
+        576
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "options": {},
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead State"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "maxTries": 3,
+      "retryOnFail": true,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Load Links (geo)",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        688,
+        736
+      ],
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "operation": "get",
+        "returnAll": true
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "fm_wait3",
+      "name": "Wait 3m (form check)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2080,
+        400
+      ],
+      "parameters": {
+        "amount": 3,
+        "unit": "minutes"
+      }
+    },
+    {
+      "id": "fm_cards",
+      "name": "Lead Cards (3 min)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2304,
+        400
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "options": {},
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead State"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "maxTries": 3,
+      "retryOnFail": true,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "fm_links",
+      "name": "Load Links (3 min)",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2528,
+        400
+      ],
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "operation": "get",
+        "returnAll": true
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "fm_check",
+      "name": "Form Match Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2752,
+        400
+      ],
+      "parameters": {
+        "jsCode": "// Form Match Check (21 Oct, Teammate): 3 minutes after a NEW \"New WhatsApp lead\" card, look for its form card.\n// No form card matches (same phone, or the exact phone/email from the lead's pre-filled WhatsApp message, or a saved link):\n// post ONE line in the card's thread asking the closer to link it if they recognise the lead. The bot never links anything.\n// A match, a failed sheet read or a failed card post: nothing is posted. Only runs for cards created from now on.\nconst str = v => (v === null || v === undefined) ? '' : String(v);\nconst dg = v => str(v).replace(/\\D/g, '');\nconst k9 = v => dg(v).slice(-9);\nconst CC = ['971', '966', '974', '968', '965', '973', '880', '234', '254', '353', '977', '60', '44', '61', '62', '63', '64', '92', '94', '27', '20', '49', '33', '31', '81', '66', '84', '65', '91'];\nfunction clean(p) { p = dg(p); if (p.indexOf('00') === 0) p = p.slice(2); for (const cc of CC) { if (p.indexOf(cc + '0') === 0) { p = cc + p.slice(cc.length + 1); break; } } return p; }\nlet pt = {}, root = {};\ntry { pt = $('Pick Thread').first().json || {}; root = $('Create Root').first().json || {}; } catch (e) { return []; }\nconst ts = str((root.message && root.message.ts) || root.ts);\nif (!root.ok || !/^\\d+\\.\\d+$/.test(ts)) return [];\nconst t = str(pt.rawText);\nconst phones = new Set();\nif (/^\\d{8,}$/.test(str(pt.from))) phones.add(k9(pt.from));\nconst fp = clean((t.match(/Phone number:\\s*([+\\d][\\d\\s().-]{6,})/i) || [])[1]);\nif (fp.length >= 8) phones.add(fp.slice(-9));\nconst fm = (((t.match(/Email:\\s*(?:<mailto:[^|>]*\\|)?([^\\s<>|]+@[^\\s<>|]+)/i) || [])[1]) || '').toLowerCase().replace(/[>.,;:]+$/, '');\nlet cards = [];\ntry { cards = $('Lead Cards (3 min)').all().map(i => i.json || {}); } catch (e) { return []; }\nif (!cards.length || cards.some(r => r.error) || !cards.some(r => r.Email !== undefined || r.Phone !== undefined)) return []; // sheet not read: never post\nconst hit = cards.some(r => (!r.Channel || str(r.Channel) === 'C_CHANNEL_ID') && ((k9(r.Phone).length === 9 && phones.has(k9(r.Phone))) || (fm && str(r.Email).trim().toLowerCase() === fm)));\nif (hit) return [];\nlet links = [];\ntry { links = $('Load Links (3 min)').all().map(i => i.json || {}); } catch (e) { links = []; }\nif (links.some(l => [l.form_phone, l.wa_phone].some(p => k9(p).length === 9 && phones.has(k9(p))) || (fm && str(l.form_email).trim().toLowerCase() === fm))) return [];\nconst what = [phones.size ? 'phone' : '', fm ? 'email' : ''].filter(Boolean).join(' or ') || 'phone or email';\nreturn [{ json: { channel: 'C_CHANNEL_ID', thread_ts: ts, text: `:link: No form card matches this WhatsApp lead yet (no matching ${what} after 3 minutes). If you recognise this lead, tell <@U_USER_ID> which form card it is so they can be linked. If their form card shows up later, you can ignore this.` } }];\n"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "fm_post",
+      "name": "Post Link Note",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2976,
+        400
+      ],
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "jsonBody": "={{ JSON.stringify({ channel: $json.channel, thread_ts: $json.thread_ts, text: $json.text, unfurl_links: false, unfurl_media: false }) }}",
+        "method": "POST",
+        "nodeCredentialType": "slackApi",
+        "options": {
+          "timeout": 30000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "url": "https://slack.com/api/chat.postMessage"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "geo_wa_window",
+      "name": "WA Window (geo)",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        688,
+        896
+      ],
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "phone",
+              "keyValue": "={{ String($('Parse').first().json.from || '') || 'none' }}"
+            }
+          ]
+        },
+        "operation": "get"
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "media_prep",
+      "name": "Media Prep",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1872,
+        880
+      ],
+      "parameters": {
+        "jsCode": "// Card 20 (10 Nov): a photo or document from the lead is uploaded into the lead's Slack thread, right after the text line.\n// Nothing here sends anything to the lead on WhatsApp.\nconst p = $('Parse').first().json;\nif (!p.mediaId) return [];\nlet ts = '';\ntry { ts = String($('Router').first().json.existing_ts || ''); } catch (e) { ts = ''; }\nif (!ts) { try { ts = String($('Create Root').first().json.message.ts || ''); } catch (e) { ts = ''; } }\nif (!/^\\d+\\.\\d+$/.test(ts)) return [];\nconst kind = p.mediaKind === 'image' ? 'Photo' : 'Document';\nconst who = String(p.name || 'Lead') + (/^\\d{8,}$/.test(String(p.from)) ? ' (+' + p.from + ')' : '');\nconst when = DateTime.fromMillis(p.msgTime > 0 ? p.msgTime : Date.now(), { zone: 'Asia/Kolkata' }).toFormat('d LLL, h:mm a') + ' IST';\nconst ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' }[String(p.mediaMime).split(';')[0].trim()] || '';\nconst fileName = p.mediaFile || ('whatsapp-' + (p.mediaKind === 'image' ? 'photo' : 'file') + '-' + DateTime.fromMillis(p.msgTime > 0 ? p.msgTime : Date.now(), { zone: 'Asia/Kolkata' }).toFormat('yyyyLLdd-HHmm') + (ext ? '.' + ext : ''));\nconst comment = ':paperclip: ' + kind + ' from ' + who + ', sent on WhatsApp ' + when + (p.mediaCaption ? '\\nCaption: \"' + p.mediaCaption + '\"' : '');\nreturn [{ json: { mediaId: p.mediaId, thread_ts: ts, fileName: fileName, comment: comment, kind: kind.toLowerCase(), who: who } }];"
+      }
+    },
+    {
+      "id": "media_url",
+      "name": "Get Media URL",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2080,
+        880
+      ],
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "method": "GET",
+        "nodeCredentialType": "whatsAppApi",
+        "options": {
+          "timeout": 30000
+        },
+        "url": "=https://graph.facebook.com/v22.0/{{ $json.mediaId }}"
+      },
+      "onError": "continueErrorOutput",
+      "maxTries": 3,
+      "retryOnFail": true,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "media_dl",
+      "name": "Download Media",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2304,
+        880
+      ],
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "method": "GET",
+        "nodeCredentialType": "whatsAppApi",
+        "options": {
+          "response": {
+            "response": {
+              "outputPropertyName": "data",
+              "responseFormat": "file"
+            }
+          },
+          "timeout": 30000
+        },
+        "url": "={{ $json.url }}"
+      },
+      "onError": "continueErrorOutput",
+      "maxTries": 3,
+      "retryOnFail": true,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "media_up",
+      "name": "Upload To Thread",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        2528,
+        880
+      ],
+      "parameters": {
+        "binaryData": true,
+        "binaryPropertyName": "data",
+        "operation": "upload",
+        "options": {
+          "channelId": "C_CHANNEL_ID",
+          "fileName": "={{ $('Media Prep').first().json.fileName }}",
+          "initialComment": "={{ $('Media Prep').first().json.comment }}",
+          "threadTs": "={{ $('Media Prep').first().json.thread_ts }}",
+          "title": "={{ $('Media Prep').first().json.fileName }}"
+        },
+        "resource": "file"
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "media_fail",
+      "name": "Post Attach Failed",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        2752,
+        1040
+      ],
+      "parameters": {
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "C_CHANNEL_ID"
+        },
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "thread_ts": {
+            "replyValues": {
+              "thread_ts": "={{ $('Media Prep').first().json.thread_ts }}"
+            }
+          },
+          "unfurl_links": false,
+          "unfurl_media": false
+        },
+        "select": "channel",
+        "text": "={{ ':warning: ' + $('Media Prep').first().json.who + ' sent a ' + $('Media Prep').first().json.kind + ' on WhatsApp, but it could not be attached here. Open their WhatsApp chat to see it, or ask them to send it again.' }}"
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Claim Msg ID",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        384,
+        640
+      ],
+      "parameters": {
+        "columns": {
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "claim_key",
+              "id": "claim_key",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "who",
+              "id": "who",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "action",
+              "id": "action",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "at",
+              "id": "at",
+              "required": false,
+              "type": "number"
+            }
+          ],
+          "value": {
+            "action": "wa_inbound",
+            "at": "={{ Date.now() }}",
+            "claim_key": "={{ 'wa_in:' + ($json.msgId || ('none:' + $execution.id)) }}",
+            "who": "={{ 'intake:' + $execution.id }}"
+          }
+        },
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "options": {}
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Read Msg Claims",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        384,
+        800
+      ],
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "claim_key",
+              "keyValue": "={{ 'wa_in:' + ($('Parse').first().json.msgId || ('none:' + $execution.id)) }}"
+            }
+          ]
+        },
+        "matchType": "allConditions",
+        "operation": "get",
+        "returnAll": true
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "First Delivery?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        560
+      ],
+      "parameters": {
+        "jsCode": "// Card 166 (12 Nov): Meta can deliver the same WhatsApp event more than once (Teammate's one tap on View program details\n// arrived twice, 6 s apart, same message id, and got the Program Details twice). Each run claims the message id in\n// wa_send_claims; only the run with the first claim goes on. Same first-claim-wins rule as Half B's Send now / Cancel guard.\n// If the table can't be read, the message goes through as before (never lose a lead's message).\nconst p = $('Parse').first().json;\nif (!p.msgId) return [{ json: p }];\nconst ME = 'intake:' + $execution.id;\nconst K = 'wa_in:' + p.msgId;\nconst cs = $input.all().map(i => i.json || {}).filter(x => String(x.claim_key || '') === K && x.id !== undefined && x.id !== null).sort((a, b) => Number(a.id) - Number(b.id));\nif (!cs.length || String(cs[0].who) === ME) return [{ json: p }];\nreturn []; // a repeat delivery: the first run already handled this message\n"
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Call Pick?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1008,
+        760
+      ],
+      "parameters": {
+        "jsCode": "// card 162: a lead's tap on a call-time list row (ids starting ct_) goes to Call Requests. Nothing else changes.\nreturn $input.all().filter(i => String(i.json.btnId || '').startsWith('ct_'));"
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Run Call Requests",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1228,
+        760
+      ],
+      "parameters": {
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": false
+        },
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fails the run when any message before it failed to send, so Ops — Error Alert fires.\n// The sends keep \"continue on error\", so everyone else still gets their message first.\nconst all = $input.all();\nconst failed = all.filter(i => i.json && i.json.error);\nif (failed.length) {\n  const e = failed[0].json.error;\n  throw new Error(failed.length + ' of ' + all.length + ' sends failed in \"' + $prevNode.name + '\": ' + String((e && e.message) || e).slice(0, 200));\n}\nreturn [];"
+      },
+      "id": "YOUR_GOOGLE_FILE_ID",
+      "name": "Fail if any send failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3276,
+        1240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fails the run when a send step reports an error on its error output, so Ops — Error Alert fires.\nconst all = $input.all();\nif (all.length) {\n  const e = all[0].json && all[0].json.error;\n  throw new Error(all.length + ' send(s) failed in \"' + $prevNode.name + '\": ' + String((e && e.message) || e || 'see the failed step').slice(0, 200));\n}\nreturn [];"
+      },
+      "id": "YOUR_GOOGLE_FILE_ID",
+      "name": "Fail on send error output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3276,
+        1440
+      ]
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Claim Tap",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        592,
+        960
+      ],
+      "parameters": {
+        "columns": {
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "claim_key",
+              "id": "claim_key",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "who",
+              "id": "who",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "action",
+              "id": "action",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "at",
+              "id": "at",
+              "required": false,
+              "type": "number"
+            }
+          ],
+          "value": {
+            "action": "wa_tap",
+            "at": "={{ Date.now() }}",
+            "claim_key": "={{ $('First Delivery?').first().json.btnId ? 'wa_tap:' + $('First Delivery?').first().json.from + '|' + $('First Delivery?').first().json.btnId : 'wa_tap:none:' + $execution.id }}",
+            "who": "={{ 'intake:' + $execution.id }}"
+          }
+        },
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "options": {}
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Read Tap Claims",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        592,
+        1120
+      ],
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "claim_key",
+              "keyValue": "={{ $('First Delivery?').first().json.btnId ? 'wa_tap:' + $('First Delivery?').first().json.from + '|' + $('First Delivery?').first().json.btnId : 'wa_tap:none:' + $execution.id }}"
+            }
+          ]
+        },
+        "matchType": "allConditions",
+        "operation": "get",
+        "returnAll": true
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "First Tap?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        592,
+        800
+      ],
+      "parameters": {
+        "jsCode": "// Card 181 (30 Nov): a lead's double tap on the same button arrives as two WhatsApp messages with different ids\n// (Teammate, 29 Nov: Working professional twice, 2.5 s apart), so First Delivery? lets both through. Only the first tap of\n// the same button from the same lead within 60 s goes on. If the table can't be read, the tap goes through as before.\nconst p = $('First Delivery?').first().json;\nif (!p.btnId) return [{ json: p }];\nconst ME = 'intake:' + $execution.id;\nconst K = 'wa_tap:' + p.from + '|' + p.btnId;\nconst WIN = 60 * 1000;\nconst cs = $input.all().map(i => i.json || {}).filter(x => String(x.claim_key || '') === K && x.id !== undefined && x.id !== null);\nconst mine = cs.find(x => String(x.who) === ME);\nif (!mine) return [{ json: p }];\nconst dup = cs.some(x => String(x.who) !== ME && Number(x.id) < Number(mine.id) && Number(mine.at) - Number(x.at) < WIN);\nreturn dup ? [] : [{ json: p }];\n"
+      }
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Load Block List",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        300,
+        560
+      ],
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "condition": "eq",
+              "keyName": "key",
+              "keyValue": "BLOCKED_NUMBERS"
+            }
+          ]
+        },
+        "matchType": "allConditions",
+        "operation": "get",
+        "returnAll": true
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "README",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -48,
+        -240
+      ],
+      "parameters": {
+        "content": "## WhatsApp Intake — Lead Funnel\nEvery WhatsApp message from a lead lands here: opens or finds the lead's Slack thread, posts the message, and runs the qualifying buttons (segment, program details, register).",
+        "height": 180,
+        "width": 520
+      }
+    }
+  ],
+  "connections": {
+    "Create Root": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Save Thread",
+            "type": "main"
+          },
+          {
+            "node": "Fail if any send failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Thread?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Post In Thread",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Create Root",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Pick Thread": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Router",
+            "type": "main"
+          },
+          {
+            "node": "Call Pick?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Router": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Send?",
+            "type": "main"
+          },
+          {
+            "index": 0,
+            "node": "Has Thread?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Save Thread": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Post First In Thread",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Send?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Send WhatsApp",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Webhook": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Respond Challenge",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Ack 200",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Post First In Thread": {
+      "main": [
+        [
+          {
+            "node": "Wait 30m",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Wait 3m (form check)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Media Prep",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fail if any send failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 30m": {
+      "main": [
+        [
+          {
+            "node": "Check Replies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Replies": {
+      "main": [
+        [
+          {
+            "node": "Eval Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Eval Reply": {
+      "main": [
+        [
+          {
+            "node": "Needs Reminder?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Reminder?": {
+      "main": [
+        [
+          {
+            "node": "Post Reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ack 200": {
+      "main": [
+        [
+          {
+            "node": "Forward to Geo WA Follow-up",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Load Block List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Thread": {
+      "main": [
+        [
+          {
+            "node": "Lead Cards (geo)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lead Cards (geo)": {
+      "main": [
+        [
+          {
+            "node": "Load Links (geo)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 3m (form check)": {
+      "main": [
+        [
+          {
+            "node": "Lead Cards (3 min)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lead Cards (3 min)": {
+      "main": [
+        [
+          {
+            "node": "Load Links (3 min)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Links (3 min)": {
+      "main": [
+        [
+          {
+            "node": "Form Match Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Form Match Check": {
+      "main": [
+        [
+          {
+            "node": "Post Link Note",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Links (geo)": {
+      "main": [
+        [
+          {
+            "node": "WA Window (geo)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WA Window (geo)": {
+      "main": [
+        [
+          {
+            "node": "Pick Thread",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post In Thread": {
+      "main": [
+        [
+          {
+            "node": "Media Prep",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fail if any send failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Media Prep": {
+      "main": [
+        [
+          {
+            "node": "Get Media URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Media URL": {
+      "main": [
+        [
+          {
+            "node": "Download Media",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post Attach Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Media": {
+      "main": [
+        [
+          {
+            "node": "Upload To Thread",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post Attach Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload To Thread": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Post Attach Failed",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fail on send error output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse": {
+      "main": [
+        [
+          {
+            "node": "Claim Msg ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Msg ID": {
+      "main": [
+        [
+          {
+            "node": "Read Msg Claims",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Msg Claims": {
+      "main": [
+        [
+          {
+            "node": "First Delivery?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Pick?": {
+      "main": [
+        [
+          {
+            "node": "Run Call Requests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send WhatsApp": {
+      "main": [
+        [
+          {
+            "node": "Fail if any send failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Reminder": {
+      "main": [
+        [
+          {
+            "node": "Fail if any send failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Link Note": {
+      "main": [
+        [
+          {
+            "node": "Fail if any send failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Attach Failed": {
+      "main": [
+        [
+          {
+            "node": "Fail if any send failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First Delivery?": {
+      "main": [
+        [
+          {
+            "node": "Claim Tap",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Tap": {
+      "main": [
+        [
+          {
+            "node": "Read Tap Claims",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Tap Claims": {
+      "main": [
+        [
+          {
+            "node": "First Tap?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First Tap?": {
+      "main": [
+        [
+          {
+            "node": "Find Thread",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Block List": {
+      "main": [
+        [
+          {
+            "node": "Parse",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {},
+  "tags": []
+}
