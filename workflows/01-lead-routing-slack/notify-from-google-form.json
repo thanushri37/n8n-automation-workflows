@@ -1,0 +1,454 @@
+{
+  "name": "Lead Routing — Notify from Google Form",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "sched",
+      "name": "Poll Form (1 min)",
+      "position": [
+        -320,
+        -80
+      ],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_TAB_ID"
+        },
+        "options": {}
+      },
+      "id": "gs_leads",
+      "name": "Read Form Leads",
+      "position": [
+        -128,
+        -80
+      ],
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "retryOnFail": true,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "const store = $getWorkflowStaticData('global');\nif(!store.seen) store.seen = {};\nconst rows = $input.all().map(i=>i.json);\nconst isLead = r => String((r['Full Name']||'')+(r['Email Address']||'')+(r['Phone Number (WhatsApp)']||'')).trim() !== '';\nconst keyOf = r => (String(r['Email Address']||r['Email']||'').trim().toLowerCase() || (String(r['Full Name']||'').trim()+'|'+String(r['Phone Number (WhatsApp)']||'').trim()));\nconst leads = rows.filter(isLead);\nif(!store.gforminit){\n  store.gforminit = true;\n  for(const r of leads){ store.seen[keyOf(r)] = 1; }\n  return [];\n}\nfor(const r of leads){ const k = keyOf(r); if(!store.seen[k]){ store.seen[k] = 1; return [{ json: r }]; } }\nreturn [];"
+      },
+      "id": "pick",
+      "name": "Pick New Rows",
+      "position": [
+        80,
+        -80
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "acme-leadbot-gform-test",
+        "options": {}
+      },
+      "id": "wh_lead",
+      "name": "Test Inject",
+      "position": [
+        -128,
+        160
+      ],
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1
+    },
+    {
+      "parameters": {
+        "jsCode": "const it = $input.first().json;\nconst b = (it.body && Object.keys(it.body).length) ? it.body : null;\nlet lead;\nif (b) {\n  lead = { leadId: b.leadId||'', fullName: b.fullName||b.name||'', email: b.email||'', phone: String(b.phone||b.phone_number||'').replace(/^p:/,''), city: b.city||'', state: b.state||'', submittedAt: b.submittedAt||new Date().toISOString(), source:'test' };\n} else {\n  lead = { leadId: '', fullName: it['Full Name']||'', email: it['Email Address']||it['Email']||'', phone: String(it['Phone Number (WhatsApp)']||it['Phone Number']||'').replace(/^p:/,''), city: it['City']||'', state: '', submittedAt: it['Timestamp']||'', source:'form' };\n}\nreturn [{ json: lead }];"
+      },
+      "id": "code_norm",
+      "name": "Normalize",
+      "position": [
+        48,
+        160
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Normalize').first().json;\nconst now = new Date(new Date().toLocaleString('en-US',{timeZone:'Asia/Kolkata'}));\nconst disp = lead.submittedAt||'';\nconst key = lead.email||lead.leadId;\nconst blocks=[\n {type:'section',text:{type:'mrkdwn',text:'*New lead — up for grabs* <!channel>\\n\\n*Name:* '+(lead.fullName||'—')+'\\n*Email:* '+(lead.email||'—')+'\\n*Phone:* '+(lead.phone||'—')+'\\n*Location:* '+([lead.city,lead.state].filter(Boolean).join(', ')||'—')}},\n {type:'context',elements:[{type:'mrkdwn',text:'Source: Google Form · '+disp}]},\n {type:'actions',block_id:'lead|'+key,elements:[\n   {type:'button',style:'primary',text:{type:'plain_text',text:'Pick this lead',emoji:true},action_id:'lead_pick',value:key},\n   {type:'button',text:{type:'plain_text',text:'Interested',emoji:true},action_id:'lead_interested',value:key},\n   {type:'button',style:'danger',text:{type:'plain_text',text:'Not interested',emoji:true},action_id:'lead_not_interested',value:key}\n ]}\n];\nreturn [{ json: { ...lead, state:'OPEN', assigneeName:'', assigneeSlack:'', nowIso:now.toISOString(), slackBlocksStr: JSON.stringify({blocks}) } }];"
+      },
+      "id": "code_decide",
+      "name": "Decide",
+      "position": [
+        400,
+        48
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "C_CHANNEL_ID"
+        },
+        "messageType": "block",
+        "blocksUi": "={{ $json.slackBlocksStr }}",
+        "text": "New lead (Google Form)",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "id": "slack_post",
+      "name": "Post to Slack",
+      "position": [
+        624,
+        48
+      ],
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Decide').first().json;\nconst slack = $('Post to Slack').first().json || {};\nconst ts = (slack.message && slack.message.ts) || slack.message_timestamp || '';\nconst channel = slack.channel || 'C_CHANNEL_ID';\nconst now = new Date().toISOString();\nreturn [{ json: {\n  Email: d.email||'',\n  Name: d.fullName||'',\n  Phone: d.phone||'',\n  AssigneeSlack: '',\n  AssigneeName: '',\n  AssignedAt: '',\n  Status: 'OPEN',\n  SlackTS: 'ts:'+String(ts),\n  Channel: channel,\n  EscalationTS: '',\n  Attempts: '0',\n  LastUpdated: now\n} }];"
+      },
+      "id": "build_state",
+      "name": "Build State",
+      "position": [
+        848,
+        48
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead State"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Email",
+              "displayName": "Email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Name",
+              "displayName": "Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Phone",
+              "displayName": "Phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssigneeSlack",
+              "displayName": "AssigneeSlack",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssigneeName",
+              "displayName": "AssigneeName",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssignedAt",
+              "displayName": "AssignedAt",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "SlackTS",
+              "displayName": "SlackTS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Channel",
+              "displayName": "Channel",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "EscalationTS",
+              "displayName": "EscalationTS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Attempts",
+              "displayName": "Attempts",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "LastUpdated",
+              "displayName": "LastUpdated",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "write_state",
+      "name": "Write Lead State",
+      "position": [
+        1072,
+        48
+      ],
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "maxTries": 5,
+      "retryOnFail": true,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead State"
+        },
+        "options": {}
+      },
+      "id": "read_ls_form",
+      "name": "Read Lead State",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        192,
+        224
+      ],
+      "maxTries": 5,
+      "retryOnFail": true,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Normalize').first().json;\nconst norm = function(s){ let d = String(s == null ? '' : s).replace(/\\D/g, ''); if (d.length > 10) d = d.slice(-10); return d; };\nconst phone = norm(lead.phone);\nconst email = String(lead.email || '').trim().toLowerCase();\nconst rows = $input.all().map(function(i){ return i.json; });\nlet dup = false;\nfor (const r of rows) {\n  const rp = norm(r.Phone);\n  const re = String(r.Email || '').trim().toLowerCase();\n  if (phone && rp && rp === phone) { dup = true; break; }\n  if (email && re && re === email) { dup = true; break; }\n}\nif (dup) return [];\nreturn [{ json: lead }];"
+      },
+      "id": "dedup_form",
+      "name": "Dedup Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        368,
+        224
+      ]
+    }
+  ],
+  "connections": {
+    "Build State": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Write Lead State",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Decide": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Post to Slack",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Pick New Rows": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Normalize",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Poll Form (1 min)": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Read Form Leads",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Post to Slack": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Build State",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Read Form Leads": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Pick New Rows",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Test Inject": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Normalize",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Normalize": {
+      "main": [
+        [
+          {
+            "node": "Read Lead State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Lead State": {
+      "main": [
+        [
+          {
+            "node": "Dedup Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dedup Check": {
+      "main": [
+        [
+          {
+            "node": "Decide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {},
+  "tags": []
+}

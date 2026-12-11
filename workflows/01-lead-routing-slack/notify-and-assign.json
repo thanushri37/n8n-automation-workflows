@@ -1,0 +1,1440 @@
+{
+  "name": "Lead Routing — Notify and Assign",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "acme-leadbot-lead-test",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "wh_lead",
+      "name": "Test Inject",
+      "position": [
+        -48,
+        208
+      ],
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1
+    },
+    {
+      "parameters": {
+        "jsCode": "const it = $input.first().json;\nif (it._notify === false) return [];\nconst b = (it.body && Object.keys(it.body).length) ? it.body : null;\nlet lead;\nif (b) {\n  lead = { leadId: b.leadId||b.lead_id||'', fullName: b.fullName||b.full_name||b.name||'', email: b.email||'', phone: String(b.phone||b.phone_number||'').replace(/^p:/,''), submittedAt: b.submittedAt||new Date().toISOString(), rowNumber: b.rowNumber||null, city: b.city||b.City||'', state: b.state||b.country||'', region: b.region||'', adset: String(b.adset_name||b.adsetName||b.adset||'').trim(), source:'test' };\n} else {\n  const intl = it._region === 'International';\n  lead = { leadId: String(it['col_1']||it['id']||it['Lead ID']||it['']||'').replace(/^l:/,''), fullName: it['Full Name']||it['full_name']||'', email: it['Email']||it['email']||'', phone: String(it['Phone Number']||it['phone_number']||'').replace(/^p:/,''), submittedAt: it['Submitted At']||it['created_time']||'', rowNumber: it.row_number||null, city: it['City']||it['city']||'', state: intl ? (it._country||it['country']||'') : (it['State (inferred)']||it['state']||''), region: it._region||'', adset: String(it['Ad Set Name']||it['adset_name']||'').trim(), source:'sheet' };\n}\nreturn [{ json: lead }];"
+      },
+      "id": "code_norm",
+      "name": "Normalize",
+      "position": [
+        192,
+        208
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Team"
+        },
+        "options": {}
+      },
+      "id": "gs_team",
+      "name": "Read Team",
+      "position": [
+        400,
+        208
+      ],
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Normalize').first().json;\nconst now = new Date(new Date().toLocaleString('en-US',{timeZone:'Asia/Kolkata'}));\nconst disp = lead.submittedAt||'';\n// Submitted time in IST (e.g. 23 Oct, 5:44 PM IST); a time it can't read is shown as it is\nconst whenIST = s => { try { const d = DateTime.fromISO(String(s||'').trim(), { setZone: true }); if (d.isValid) return d.setZone('Asia/Kolkata').toFormat('d LLL, h:mm a') + ' IST'; } catch (e) {} return String(s||''); };\nconst key = lead.email||lead.leadId;\nconst blocks=[\n {type:'section',text:{type:'mrkdwn',text:'*New lead — up for grabs* <!channel>\\n\\n*Name:* '+(lead.fullName||'—')+'\\n*Email:* '+(lead.email||'—')+'\\n*Phone:* '+(lead.phone||'—')+'\\n*Location:* '+([lead.city,lead.state].filter(Boolean).join(', ')||'—')}},\n {type:'context',elements:[{type:'mrkdwn',text:'Source: '+(lead.adset||('Meta'+(lead.region?' ('+lead.region+')':'')))+' · '+whenIST(disp)}]},\n {type:'actions',block_id:'lead|'+key,elements:[\n   {type:'button',style:'primary',text:{type:'plain_text',text:'Pick this lead',emoji:true},action_id:'lead_pick',value:key},\n   {type:'button',text:{type:'plain_text',text:'Interested',emoji:true},action_id:'lead_interested',value:key},\n   {type:'button',style:'danger',text:{type:'plain_text',text:'Not interested',emoji:true},action_id:'lead_not_interested',value:key}\n ]}\n];\nreturn [{ json: { ...lead, state:'OPEN', assigneeName:'', assigneeSlack:'', nowIso:now.toISOString(), slackBlocksStr: JSON.stringify({blocks}) } }];"
+      },
+      "id": "code_decide",
+      "name": "Decide",
+      "position": [
+        624,
+        208
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "C_CHANNEL_ID"
+        },
+        "messageType": "block",
+        "blocksUi": "={{ $json.slackBlocksStr }}",
+        "text": "=New lead for {{ $json.assigneeName || 'the team' }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "id": "slack_post",
+      "name": "Post to Slack",
+      "position": [
+        864,
+        208
+      ],
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "sched",
+      "name": "Poll (1 min)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -320,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Acme Mv3 — Leads Sync"
+        },
+        "options": {}
+      },
+      "id": "gs_leads",
+      "name": "Read New Leads",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -128,
+        -80
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "maxTries": 5
+    },
+    {
+      "parameters": {
+        "jsCode": "// Every ad set runs on the one international form (there is no India form, 22 Oct): +91 leads stay in the Geo tab like\n// everyone else. Mv3 tab = the retired India campaign; a foreign lead that lands there is still copied to the Geo tab.\n// Each run does ONE action:\n//  1) a lead sitting in the wrong tab that is already copied to the right tab -> delete it from the wrong tab\n//  2) a lead sitting in the wrong tab -> copy it to the right tab (Slack once if new)\n//  3) a new lead in the right tab -> Slack\nconst store = $getWorkflowStaticData('global');\nif(!store.seen) store.seen = {};\nconst mv3 = $('Read New Leads').all().map(i=>({ ...i.json, _tab:'mv3' }));\nconst geo = $('Read Geo Leads').all().map(i=>({ ...i.json, _tab:'geo' }));\n// Australia v2 form (Myth_Partner_AUS-v2) syncs to its own tab, 28 Oct: read-only here, never moved or copied\n// 20 Nov (the team): Australia now reads tab \"Acme Geo — Australia v3\" (was v2). Meta test leads are left out, and every row\n// already in the v3 tab on the first run after the switch is marked seen (ausv3init), so the switch posts no cards.\nconst aus = $('Read AUS Leads').all().map(i=>({ ...i.json, _tab:'aus' })).filter(r => !/<test lead/i.test(String(r.full_name||'') + String(r.phone_number||'')));\n// UK v2 form (Myth_Partner_UK-v1) syncs to its own tab \"Acme Geo - UK v2\", 19 Nov (the team): read-only here, like Australia.\n// Meta's own test leads (\"<test lead: dummy data ...>\") are left out, so they never post a card.\n// 23 Nov (the team): UK test settings switched off. Tab is now \"UK - V2\". Meta test leads are left out again.\n// 23 Nov (the team): UK tab \"UK - V2\" reconnected. Meta test leads are left out.\n// 24 Nov (the team): UK now reads tab \"UK - V3\"; the old \"UK - V2\" tab is no longer read. Meta test leads are left out.\n// TEMP 24 Nov (the team, Meta test tool): UK test leads created after UK_TEST_FROM post a card. Put back: the line below\n// becomes just .filter(r => !/<test lead/i.test(String(r.full_name||'') + String(r.phone_number||''))) and remove UK_TEST_FROM.\nconst UK_TEST_FROM = Date.parse('2026-11-24T15:36:00Z'); // TEMP 24 Nov\nconst isUkTest = r => r._tab==='uk' && /<test lead/i.test(String(r.full_name||'') + String(r.phone_number||'')); // TEMP 24 Nov\nconst uk = $('Read UK Leads').all().map(i=>({ ...i.json, _tab:'uk' })).filter(r => !isUkTest(r) || (Date.parse(String(r.created_time||'')) || 0) >= UK_TEST_FROM); // TEMP 24 Nov\nconst g = (r,...ks)=>{ for(const k of ks){ const v=r[k]; if(v!==undefined && v!==null && String(v).trim()!=='') return String(v).trim(); } return ''; };\nconst isLead = r => (g(r,'Full Name','full_name')+g(r,'Email','email')+g(r,'Phone Number','phone_number')) !== '';\nconst keyOf = r => isUkTest(r) ? 'uktest:' + g(r,'id').replace(/^l:/,'') : (g(r,'Email','email').toLowerCase() || g(r,'col_1',' ','id','Lead ID').replace(/^l:/,'') || (g(r,'Full Name','full_name')+'|'+g(r,'Phone Number','phone_number'))); // TEMP 24 Nov: uktest keyOf above\nconst DIAL = {'971':'UAE','966':'Saudi Arabia','974':'Qatar','968':'Oman','965':'Kuwait','973':'Bahrain','60':'Malaysia','65':'Singapore','1':'USA/Canada','44':'UK','61':'Australia','94':'Sri Lanka','977':'Nepal','880':'Bangladesh','92':'Pakistan','49':'Germany','33':'France','64':'New Zealand','27':'South Africa'};\nconst DIAL_KEYS = Object.keys(DIAL).sort((a,b)=>b.length-a.length);\nfunction region(r){\n  const raw = g(r,'Phone Number','phone_number').replace(/^p:/i,'');\n  const plus = raw.startsWith('+');\n  const d = raw.replace(/\\D/g,'');\n  if(d){\n    if(plus){\n      if(d.startsWith('91') && d.length===12) return { cls:'IN', country:'India' };\n      if(d.length>=8){ let c=''; for(const k of DIAL_KEYS){ if(d.startsWith(k)){ c=DIAL[k]; break; } } return { cls:'FOREIGN', country:c }; }\n    } else {\n      if(d.length===10 && /^[6-9]/.test(d)) return { cls:'IN', country:'India' };\n      if(d.length===12 && d.startsWith('91')) return { cls:'IN', country:'India' };\n      if(d.length===11 && d.startsWith('0') && /^[6-9]/.test(d[1])) return { cls:'IN', country:'India' };\n    }\n  }\n  const c = g(r,'country','Country');\n  if(c && !/test lead/i.test(c)) return /^(india|in|ind)$/i.test(c) ? { cls:'IN', country:'India' } : { cls:'FOREIGN', country:c };\n  return { cls:'UNK', country:'' };\n}\nif(!store.v4init){ store.v4init = true; for(const r of mv3.filter(isLead)) store.seen[keyOf(r)] = 1; }\nif(!store.geoinit){ store.geoinit = true; for(const r of geo.filter(isLead)) store.seen[keyOf(r)] = 1; }\nif(!store.ausv3init){ store.ausv3init = true; for(const r of aus.filter(isLead)) store.seen[keyOf(r)] = 1; }\nif(!store.pending) store.pending = {};\nconst mv3Keys = new Set(mv3.filter(isLead).map(keyOf));\nconst geoKeys = new Set(geo.filter(isLead).map(keyOf));\n// 1+2: misplaced rows (old or new)\nfor(const r of [...mv3, ...geo].filter(isLead)){\n  const reg = region(r);\n  let dest = '';\n  if(r._tab==='mv3' && reg.cls==='FOREIGN') dest = 'geo';\n  // +91 leads in the Geo tab are no longer moved to Mv3 (the phone code is not the form's market)\n  if(!dest) continue;\n  const k = keyOf(r);\n  const destHas = dest==='geo' ? geoKeys.has(k) : mv3Keys.has(k);\n  // Only NEW leads are moved. Existing rows are never touched.\n  if(store.pending[k] === dest && destHas){\n    if(!r.row_number) continue;\n    delete store.pending[k];\n    return [{ json: { ...r, _deleteFrom: r._tab, _notify: false } }];\n  }\n  if(store.seen[k]) continue;\n  store.seen[k] = 1;\n  if(destHas) continue;\n  store.pending[k] = dest;\n  const notify = true;\n  return [{ json: { ...r, _copyTo: dest, _notify: notify, _region: dest==='geo' ? 'International' : 'India', _country: reg.country } }];\n}\n// 3: new leads already in the right tab\nfor(const r of [...mv3, ...geo, ...aus, ...uk].filter(isLead)){\n  const k = keyOf(r);\n  if(store.seen[k]) continue;\n  store.seen[k] = 1;\n  const reg = region(r);\n  return [{ json: { ...r, _notify: true, _region: r._tab==='mv3' ? 'India' : 'International', _country: reg.country } }];\n}\nreturn [];"
+      },
+      "id": "pick",
+      "name": "Pick New Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        80,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Decide').first().json;\nconst slack = $input.first().json || {};\nconst ts = (slack.message && slack.message.ts) || slack.message_timestamp || slack.ts || '';\nconst channel = slack.channel || 'C_CHANNEL_ID';\nconst now = new Date().toISOString();\n// Merged into a WhatsApp card someone already picked or closed: the lead is theirs, not up for grabs\nlet cr = {}; try { cr = $('Card Route (geo)').first().json || {}; } catch (e) { cr = {}; }\nconst merged = !!cr.waTs && String(cr.waTs) === String(ts);\nconst picker = merged ? String(cr.waPicker || '') : '';\nconst closedS = merged && cr.waClosed ? (cr.waClosed === 'interested' ? 'INTERESTED' : 'NOT_INTERESTED') : '';\nconst who = picker || (closedS ? String(cr.waClosedBy || '') : '');\nreturn [{ json: {\n  Email: d.email||'',\n  Name: d.fullName||'',\n  Phone: d.phone||'',\n  AssigneeSlack: who,\n  AssigneeName: who ? ((picker && cr.waPickerName) || who) : '',\n  AssignedAt: who ? now : '',\n  Status: closedS || (picker ? 'ASSIGNED' : 'OPEN'),\n  SlackTS: 'ts:'+String(ts),\n  Channel: channel,\n  EscalationTS: '',\n  Attempts: '0',\n  LastUpdated: now\n} }];\n"
+      },
+      "id": "build_state",
+      "name": "Build State",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1088,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead State"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Email",
+              "displayName": "Email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Name",
+              "displayName": "Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Phone",
+              "displayName": "Phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssigneeSlack",
+              "displayName": "AssigneeSlack",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssigneeName",
+              "displayName": "AssigneeName",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssignedAt",
+              "displayName": "AssignedAt",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "SlackTS",
+              "displayName": "SlackTS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Channel",
+              "displayName": "Channel",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "EscalationTS",
+              "displayName": "EscalationTS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Attempts",
+              "displayName": "Attempts",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "LastUpdated",
+              "displayName": "LastUpdated",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "write_state",
+      "name": "Write Lead State",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1312,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $('Decide').first().json;\nif(d.state!=='ASSIGNED' || !d.assigneeName) return [];\nreturn [{ json: { Name: d.assigneeName, 'Last Assigned At': new Date().toISOString() } }];"
+      },
+      "id": "rot_row",
+      "name": "Rotation Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1520,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Team"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "Name"
+          ],
+          "schema": [
+            {
+              "id": "Name",
+              "displayName": "Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "SlackID",
+              "displayName": "SlackID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Active",
+              "displayName": "Active",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Works Sundays",
+              "displayName": "Works Sundays",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Breaks",
+              "displayName": "Breaks",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Last Assigned At",
+              "displayName": "Last Assigned At",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "row_number",
+              "displayName": "row_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "readOnly": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "write_team",
+      "name": "Bump Rotation",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1744,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead State"
+        },
+        "options": {}
+      },
+      "id": "read_ls_meta",
+      "name": "Read Lead State",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        192,
+        384
+      ],
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "const lead = $('Normalize').first().json;\nconst norm = function(s){ let d = String(s == null ? '' : s).replace(/\\D/g, ''); if (d.length > 10) d = d.slice(-10); return d; };\nconst phone = norm(lead.phone);\nconst email = String(lead.email || '').trim().toLowerCase();\nif (email === 'user@example.com') return [{ json: lead }]; // TEMP 24 Nov (Meta test tool)\nconst rows = $input.all().map(function(i){ return i.json; });\nlet dup = false;\nfor (const r of rows) {\n  const rp = norm(r.Phone);\n  const re = String(r.Email || '').trim().toLowerCase();\n  if (phone && rp && rp === phone) { dup = true; break; }\n  if (email && re && re === email) { dup = true; break; }\n}\nif (dup) return [];\nreturn [{ json: lead }];"
+      },
+      "id": "dedup_meta",
+      "name": "Dedup Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        368,
+        384
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Acme Geo — UAE GCC MY Leads"
+        },
+        "options": {}
+      },
+      "id": "gs_geo",
+      "name": "Read Geo Leads",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -128,
+        -288
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "maxTries": 5
+    },
+    {
+      "parameters": {
+        "jsCode": "// Foreign lead that landed in Mv3 -> copy into the Geo tab\nconst r = $input.first().json;\nif(r._copyTo !== 'geo') return [];\nconst g = (...ks)=>{ for(const k of ks){ const v=r[k]; if(v!==undefined && v!==null && String(v).trim()!=='') return String(v).trim(); } return ''; };\nconst ct = g('Submitted At','created_time');\nlet ist = '';\ntry { const d = new Date(ct); if(!isNaN(d)) ist = d.toLocaleString('sv-SE',{ timeZone:'Asia/Kolkata' }).slice(0,19)+' IST'; } catch(e) {}\nreturn [{ json: {\n  id: g('Lead ID','id'), created_time: ct,\n  ad_id: g('Ad ID','ad_id'), ad_name: g('Ad Name','ad_name'),\n  adset_id: g('Ad Set ID','adset_id'), adset_name: g('Ad Set Name','adset_name'),\n  campaign_id: g('Campaign ID','campaign_id'), campaign_name: g('Campaign Name','campaign_name'),\n  form_id: g('Form ID','form_id'), form_name: g('Form Name','form_name'),\n  is_organic: g('Is Organic','is_organic'), platform: g('Platform','platform'),\n  email: g('Email','email'), full_name: g('Full Name','full_name'), phone_number: g('Phone Number','phone_number'),\n  country: r._country || '', city: g('City','city'),\n  lead_status: g('lead_status','Lead Status') || 'CREATED'\n  // created_time_IST is left empty: that column is filled by a formula in the sheet\n} }];"
+      },
+      "id": "geo_row",
+      "name": "Build Geo Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        304,
+        -288
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Acme Geo — UAE GCC MY Leads"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "geo_append",
+      "name": "Append to Geo Tab",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        528,
+        -288
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Indian lead that landed in the Geo tab -> copy into Mv3\nconst r = $input.first().json;\nif(r._copyTo !== 'mv3') return [];\nconst g = (...ks)=>{ for(const k of ks){ const v=r[k]; if(v!==undefined && v!==null && String(v).trim()!=='') return String(v).trim(); } return ''; };\nreturn [{ json: {\n  'Lead ID': g('id','Lead ID'), 'Submitted At': g('created_time','Submitted At'),\n  'Ad ID': g('ad_id','Ad ID'), 'Ad Name': g('ad_name','Ad Name'),\n  'Ad Set ID': g('adset_id','Ad Set ID'), 'Ad Set Name': g('adset_name','Ad Set Name'),\n  'Campaign ID': g('campaign_id','Campaign ID'), 'Campaign Name': g('campaign_name','Campaign Name'),\n  'Form ID': g('form_id','Form ID'), 'Form Name': g('form_name','Form Name'),\n  'Is Organic': g('is_organic','Is Organic'), 'Platform': g('platform','Platform'),\n  'Current Status': g('current_status','current_status?','Current Status'),\n  'Email': g('email','Email'), 'Full Name': g('full_name','Full Name'), 'Phone Number': g('phone_number','Phone Number'),\n  'City': g('city','City'), 'lead_status': g('lead_status') || 'CREATED'\n} }];"
+      },
+      "id": "mv3_row",
+      "name": "Build Mv3 Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        304,
+        -480
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Acme Mv3 — Leads Sync"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "mv3_append",
+      "name": "Append to Mv3 Tab",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        528,
+        -480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// International lead already copied to Geo -> remove it from Mv3\nconst r = $input.first().json;\nif(r._deleteFrom !== 'mv3' || !r.row_number) return [];\nreturn [{ json: { row_number: Number(r.row_number) } }];"
+      },
+      "id": "del_mv3_prep",
+      "name": "Wrong Tab: Mv3?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        304,
+        -672
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "delete",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Acme Mv3 — Leads Sync"
+        },
+        "startIndex": "={{ $json.row_number }}"
+      },
+      "id": "del_mv3",
+      "name": "Delete from Mv3 Tab",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        528,
+        -672
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Indian lead already copied to Mv3 -> remove it from Geo\nconst r = $input.first().json;\nif(r._deleteFrom !== 'geo' || !r.row_number) return [];\nreturn [{ json: { row_number: Number(r.row_number) } }];"
+      },
+      "id": "del_geo_prep",
+      "name": "Wrong Tab: Geo?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        304,
+        -864
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "delete",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Acme Geo — UAE GCC MY Leads"
+        },
+        "startIndex": "={{ $json.row_number }}"
+      },
+      "id": "del_geo",
+      "name": "Delete from Geo Tab",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        528,
+        -864
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "phone",
+              "keyValue": "={{ $('WA Phones (geo)').first().json.waPhones[0] || 'none' }}"
+            },
+            {
+              "keyName": "phone",
+              "keyValue": "={{ $('WA Phones (geo)').first().json.waPhones[1] || 'none' }}"
+            },
+            {
+              "keyName": "phone",
+              "keyValue": "={{ $('WA Phones (geo)').first().json.waPhones[2] || 'none' }}"
+            },
+            {
+              "keyName": "phone",
+              "keyValue": "={{ $('WA Phones (geo)').first().json.waPhones[3] || 'none' }}"
+            }
+          ]
+        }
+      },
+      "id": "geo_find_wa_card",
+      "name": "Find WA Card (geo)",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        752,
+        400
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Geo leads: if the lead already has a WhatsApp card (they messaged us first), turn that card into the lead card\n// instead of posting a second card. India leads and everyone else: unchanged (normal post).\n// If someone already picked (or closed) the WhatsApp card, the merged card keeps that: no Pick button, same \"Picked by\" line.\nconst d = $('Decide').first().json;\nconst geo = d.region === 'International';\nconst rows = $('Find WA Card (geo)').all().map(function(i){ return i.json || {}; }).filter(function(r){ return r.phone && /^\\d+\\.\\d+$/.test(String(r.thread_ts || '')) && (!r.channel || String(r.channel) === 'C_CHANNEL_ID'); });\nconst t = geo && rows.length ? rows[0] : null;\nlet cardBlocks = null, waPicker = '', waPickerName = '', waClosed = '', waClosedBy = '';\nif (t) {\n  let b = []; try { b = JSON.parse(d.slackBlocksStr).blocks || []; } catch (e) { b = []; }\n  const waNote = { type: 'context', elements: [{ type: 'mrkdwn', text: '💬 They messaged us on WhatsApp first. The whole conversation is in this thread.' }] };\n  // The WhatsApp card as it is now (Read WA Card (geo)): keep its \"Picked by\" and \"Closed\" lines\n  let root = null;\n  try { const r = $('Read WA Card (geo)').first().json || {}; const m = (r.messages || [])[0]; if (r.ok === true && m && String(m.ts) === String(t.thread_ts)) root = m; } catch (e) { root = null; }\n  const keep = [];\n  if (root) for (const blk of (root.blocks || [])) {\n    if (!blk || blk.type !== 'context') continue;\n    const tx = (blk.elements || []).map(function(e){ return String((e && e.text) || ''); }).join(' ');\n    if (/Picked by <@\\w+>/.test(tx) || /Closed — (interested|not interested) by <@\\w+>/.test(tx)) keep.push(blk);\n  }\n  const kt = keep.map(function(k){ return (k.elements || []).map(function(e){ return String((e && e.text) || ''); }).join(' '); }).join('\\n');\n  // Pick lock (lead_pick_locks): the first person who pressed Pick on the WhatsApp card owns the lead\n  let claims = [];\n  try { claims = $('Read WA Pick (geo)').all().map(function(i){ return i.json || {}; }).filter(function(c){ return c.clicker && c.id !== undefined && c.id !== null && String(c.lead_key) === String(t.thread_ts) + '|wa:' + String(t.phone); }); } catch (e) { claims = []; }\n  claims.sort(function(a, b){ return Number(a.id) - Number(b.id); });\n  const pm = /Picked by <@(\\w+)>/.exec(kt);\n  waPicker = pm ? pm[1] : (claims.length ? String(claims[0].clicker) : '');\n  const owner = claims.find(function(c){ return String(c.clicker) === waPicker; });\n  waPickerName = owner ? String(owner.clicker_name || '') : '';\n  const cm = /Closed — (interested|not interested) by <@(\\w+)>/.exec(kt);\n  if (cm) { waClosed = cm[1]; waClosedBy = cm[2]; }\n  if (waPicker || waClosed) {\n    b = b.filter(function(x){ return x && x.type !== 'actions'; });\n    b.push(waNote);\n    if (waPicker && !pm) b.push({ type: 'context', elements: [{ type: 'mrkdwn', text: 'Picked by <@' + waPicker + '> on the WhatsApp card' }] });\n    b = b.concat(keep);\n  } else {\n    b.splice(Math.max(0, b.length - 1), 0, waNote);\n  }\n  cardBlocks = b;\n}\nreturn [{ json: Object.assign({}, d, { waTs: t ? String(t.thread_ts) : '', waPhone: t ? String(t.phone) : '', cardBlocks: cardBlocks, waPicker: waPicker, waPickerName: waPickerName, waClosed: waClosed, waClosedBy: waClosedBy }) }];\n"
+      },
+      "id": "geo_card_route",
+      "name": "Card Route (geo)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        864,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "hascard",
+              "leftValue": "={{ $json.waTs }}",
+              "operator": {
+                "operation": "notEmpty",
+                "singleValue": true,
+                "type": "string"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "version": 3,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          }
+        },
+        "options": {}
+      },
+      "id": "geo_has_wa_card",
+      "name": "Has WA Card?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        992,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.update",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: 'C_CHANNEL_ID', ts: $json.waTs, text: 'New lead — up for grabs', blocks: $json.cardBlocks }) }}",
+        "options": {}
+      },
+      "id": "geo_update_wa_card",
+      "name": "Update WA Card",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1104,
+        400
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "okc",
+              "leftValue": "={{ $json.ok === true && !!$json.ts }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "version": 3,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          }
+        },
+        "options": {}
+      },
+      "id": "geo_updated_ok",
+      "name": "Card Updated?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1232,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The WhatsApp card could not be updated: post the normal lead card instead\nreturn [{ json: $('Card Route (geo)').first().json }];"
+      },
+      "id": "geo_back_to_post",
+      "name": "Back to Normal Post",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1232,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://slack.com/api/conversations.replies",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "channel",
+              "value": "C_CHANNEL_ID"
+            },
+            {
+              "name": "ts",
+              "value": "={{ ($('Decide').first().json.region === 'International' && ($('Find WA Card (geo)').all().map(i => i.json || {}).find(r => r.phone && /^\\d+\\.\\d+$/.test(String(r.thread_ts || '')) && (!r.channel || String(r.channel) === 'C_CHANNEL_ID')) || {}).thread_ts) || '0' }}"
+            },
+            {
+              "name": "limit",
+              "value": "1"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Read WA Card (geo)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        816,
+        560
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "lead_key",
+              "keyValue": "={{ String(($('Decide').first().json.region === 'International' && ($('Find WA Card (geo)').all().map(i => i.json || {}).find(r => r.phone && /^\\d+\\.\\d+$/.test(String(r.thread_ts || '')) && (!r.channel || String(r.channel) === 'C_CHANNEL_ID')) || {}).thread_ts) || '0') + '|wa:' + String(($('Find WA Card (geo)').all().map(i => i.json || {}).find(r => r.phone && /^\\d+\\.\\d+$/.test(String(r.thread_ts || '')) && (!r.channel || String(r.channel) === 'C_CHANNEL_ID')) || {}).phone || '') }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Read WA Pick (geo)",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        816,
+        720
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Acme Geo — Australia v3"
+        },
+        "options": {}
+      },
+      "id": "gs_aus",
+      "name": "Read AUS Leads",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -128,
+        -480
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "maxTries": 5
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "prefill_email",
+              "keyValue": "={{ String($('Decide').first().json.email || '').trim().toLowerCase() || 'none' }}"
+            },
+            {
+              "keyName": "prefill_email",
+              "keyValue": "={{ String($('Decide').first().json.email || '').trim() || 'none' }}"
+            },
+            {
+              "keyName": "prefill_phone",
+              "keyValue": "={{ String($('Decide').first().json.phone || '').replace(/\\D/g, '').replace(/^00/, '').replace(/^(971|966|974|968|965|973|880|234|254|353|977|60|44|61|62|63|64|92|94|27|20|49|33|31|81|66|84|65)0/, '$1') || 'none' }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "geo_find_wa_match",
+      "name": "Find WA Match (geo)",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        624,
+        560
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "form_phone",
+              "keyValue": "={{ String($('Decide').first().json.phone || '').replace(/\\D/g, '').replace(/^00/, '').replace(/^(971|966|974|968|965|973|880|234|254|353|977|60|44|61|62|63|64|92|94|27|20|49|33|31|81|66|84|65)0/, '$1') || 'none' }}"
+            },
+            {
+              "keyName": "form_email",
+              "keyValue": "={{ String($('Decide').first().json.email || '').trim().toLowerCase() || 'none' }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "geo_find_link",
+      "name": "Find Link (geo)",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        624,
+        720
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Geo leads: every WhatsApp number that may already have a card for this lead, so the form card merges into it.\n// Their own form number; a WhatsApp chat whose first message carries this form's phone or email (no form of its own yet);\n// and a verified link (geo_wa_links) by form phone or email. Teammate, 29 Oct: same email, different WhatsApp number.\nconst d = $('Decide').first().json;\nconst norm = String(d.phone || '').replace(/\\D/g, '').replace(/^00/, '').replace(/^(971|966|974|968|965|973|880|234|254|353|977|60|44|61|62|63|64|92|94|27|20|49|33|31|81|66|84|65)0/, '$1');\nconst em = String(d.email || '').trim().toLowerCase();\nconst k9 = p => String(p || '').replace(/\\D/g, '').slice(-9);\nconst out = [];\nconst add = p => { p = String(p || '').replace(/\\D/g, ''); if (p.length >= 8 && !out.includes(p)) out.push(p); };\nadd(norm);\nconst nk = k9(norm);\nfor (const i of $('Find WA Match (geo)').all()) {\n  const j = i.json || {}; if (!j.phone || j.lead_id) continue;\n  const pe = String(j.prefill_email || '').trim().toLowerCase();\n  if ((em && pe === em) || (nk.length === 9 && k9(j.prefill_phone) === nk)) add(j.phone);\n}\nfor (const i of $('Find Link (geo)').all()) {\n  const j = i.json || {}; if (j.link_status !== 'verified') continue;\n  if ((nk.length === 9 && k9(j.form_phone) === nk) || (em && String(j.form_email || '').trim().toLowerCase() === em)) add(j.wa_phone);\n}\nreturn [{ json: { waPhones: out.slice(0, 4) } }];\n"
+      },
+      "id": "geo_wa_phones",
+      "name": "WA Phones (geo)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        624,
+        880
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "UK - V3"
+        },
+        "options": {}
+      },
+      "id": "gs_uk",
+      "name": "Read UK Leads",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -128,
+        -672
+      ],
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fails the run when any message before it failed to send, so Ops — Error Alert fires.\n// The sends keep \"continue on error\", so everyone else still gets their message first.\nconst all = $input.all();\nconst failed = all.filter(i => i.json && i.json.error);\nif (failed.length) {\n  const e = failed[0].json.error;\n  throw new Error(failed.length + ' of ' + all.length + ' sends failed in \"' + $prevNode.name + '\": ' + String((e && e.message) || e).slice(0, 200));\n}\nreturn [];"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Fail if any send failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2044,
+        1080
+      ]
+    }
+  ],
+  "connections": {
+    "Read Team": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Decide",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Test Inject": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Normalize",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Poll (1 min)": {
+      "main": [
+        [
+          {
+            "node": "Read New Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick New Rows": {
+      "main": [
+        [
+          {
+            "node": "Normalize",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build Geo Row",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build Mv3 Row",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Wrong Tab: Mv3?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Wrong Tab: Geo?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to Slack": {
+      "main": [
+        [
+          {
+            "node": "Build State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build State": {
+      "main": [
+        [
+          {
+            "node": "Write Lead State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Lead State": {
+      "main": [
+        [
+          {
+            "node": "Rotation Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rotation Row": {
+      "main": [
+        [
+          {
+            "node": "Bump Rotation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize": {
+      "main": [
+        [
+          {
+            "node": "Read Lead State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Lead State": {
+      "main": [
+        [
+          {
+            "node": "Dedup Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dedup Check": {
+      "main": [
+        [
+          {
+            "node": "Read Team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read New Leads": {
+      "main": [
+        [
+          {
+            "node": "Read Geo Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Geo Row": {
+      "main": [
+        [
+          {
+            "node": "Append to Geo Tab",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Mv3 Row": {
+      "main": [
+        [
+          {
+            "node": "Append to Mv3 Tab",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wrong Tab: Mv3?": {
+      "main": [
+        [
+          {
+            "node": "Delete from Mv3 Tab",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wrong Tab: Geo?": {
+      "main": [
+        [
+          {
+            "node": "Delete from Geo Tab",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Card Route (geo)": {
+      "main": [
+        [
+          {
+            "node": "Has WA Card?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has WA Card?": {
+      "main": [
+        [
+          {
+            "node": "Update WA Card",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update WA Card": {
+      "main": [
+        [
+          {
+            "node": "Card Updated?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fail if any send failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Card Updated?": {
+      "main": [
+        [
+          {
+            "node": "Build State",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Back to Normal Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Back to Normal Post": {
+      "main": [
+        [
+          {
+            "node": "Post to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find WA Card (geo)": {
+      "main": [
+        [
+          {
+            "node": "Read WA Card (geo)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read WA Card (geo)": {
+      "main": [
+        [
+          {
+            "node": "Read WA Pick (geo)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read WA Pick (geo)": {
+      "main": [
+        [
+          {
+            "node": "Card Route (geo)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Geo Leads": {
+      "main": [
+        [
+          {
+            "node": "Read AUS Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide": {
+      "main": [
+        [
+          {
+            "node": "Find WA Match (geo)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find WA Match (geo)": {
+      "main": [
+        [
+          {
+            "node": "Find Link (geo)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Link (geo)": {
+      "main": [
+        [
+          {
+            "node": "WA Phones (geo)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WA Phones (geo)": {
+      "main": [
+        [
+          {
+            "node": "Find WA Card (geo)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read AUS Leads": {
+      "main": [
+        [
+          {
+            "node": "Read UK Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read UK Leads": {
+      "main": [
+        [
+          {
+            "node": "Pick New Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {},
+  "tags": []
+}

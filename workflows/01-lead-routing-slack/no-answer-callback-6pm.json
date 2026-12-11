@@ -1,0 +1,377 @@
+{
+  "name": "Lead Routing — 6pm No-Answer Callback",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 18 * * *"
+            }
+          ]
+        }
+      },
+      "id": "sched6",
+      "name": "6pm Daily",
+      "position": [
+        -48,
+        0
+      ],
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "acme-leadbot-nudge-test",
+        "options": {}
+      },
+      "id": "wh_nudge",
+      "name": "Nudge Test",
+      "position": [
+        -48,
+        208
+      ],
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead State"
+        },
+        "options": {}
+      },
+      "id": "read_state",
+      "name": "Read Lead State",
+      "position": [
+        208,
+        112
+      ],
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "retryOnFail": true,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "let isTest=false;\ntry { const w=$('Nudge Test').first().json; if(w && (w.body||w.query||w.headers)) isTest=true; } catch(e){}\nconst rows = $('Read Lead State').all().map(i=>i.json);\nconst nowIST = new Date(new Date().toLocaleString('en-US',{timeZone:'Asia/Kolkata'}));\nconst today = nowIST.toDateString();\nconst dstr = d => { if(!d && d!==0) return ''; const x=new Date(d); if(isNaN(x)) return ''; return new Date(x.toLocaleString('en-US',{timeZone:'Asia/Kolkata'})).toDateString(); };\nconst seen={}; const out=[];\nfor(const r of rows){\n  const email=String(r.Email||'').trim();\n  if(!email || email==='_seed') continue;\n  if(String(r.Status||'').toUpperCase()!=='NO_ANSWER') continue;\n  if(dstr(r.LastUpdated)!==today) continue;\n  if(dstr(r.EscalationTS)===today) continue;\n  const ch=String(r.Channel||'').trim();\n  if(isTest && ch!=='C_CHANNEL_ID') continue;\n  if(!isTest && ch==='C_CHANNEL_ID') continue;\n  const ts=String(r.SlackTS||'').trim().replace(/^ts:/,'');\n  if(!ts) continue;\n  const k=email.toLowerCase();\n  if(seen[k]) continue; seen[k]=1;\n  out.push({ json: { Email: email, channel: ch, thread_ts: ts, name: r.Name||'', assignee: String(r.AssigneeSlack||'').trim() } });\n}\nreturn out;"
+      },
+      "id": "find_unpicked",
+      "name": "Find Unpicked",
+      "position": [
+        432,
+        112
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.channel }}"
+        },
+        "text": "=<!channel> ⏰ *{{ $json.name }}* — no answer earlier today. <@{{ $json.assignee }}>, please call back before end of day.",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "thread_ts": {
+            "replyValues": {
+              "thread_ts": "={{ $json.thread_ts }}"
+            }
+          }
+        }
+      },
+      "id": "post_nudge",
+      "name": "Post Nudge",
+      "position": [
+        640,
+        112
+      ],
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const now = new Date().toISOString();\nconst dues = $('Find Unpicked').all().map(i=>i.json);\nreturn dues.map(d=>({ json: { Email: d.Email, EscalationTS: now, LastUpdated: now } }));"
+      },
+      "id": "build_nudge_state",
+      "name": "Build Nudge State",
+      "position": [
+        864,
+        112
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead State"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "Email"
+          ],
+          "schema": [
+            {
+              "id": "Email",
+              "displayName": "Email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Name",
+              "displayName": "Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Phone",
+              "displayName": "Phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssigneeSlack",
+              "displayName": "AssigneeSlack",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssigneeName",
+              "displayName": "AssigneeName",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssignedAt",
+              "displayName": "AssignedAt",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "SlackTS",
+              "displayName": "SlackTS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Channel",
+              "displayName": "Channel",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "EscalationTS",
+              "displayName": "EscalationTS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Attempts",
+              "displayName": "Attempts",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "LastUpdated",
+              "displayName": "LastUpdated",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "row_number",
+              "displayName": "row_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "readOnly": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "write_nudge_state",
+      "name": "Write Nudge State",
+      "position": [
+        1088,
+        112
+      ],
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fails the run when any message before it failed to send, so Ops — Error Alert fires.\n// The sends keep \"continue on error\", so everyone else still gets their message first.\nconst all = $input.all();\nconst failed = all.filter(i => i.json && i.json.error);\nif (failed.length) {\n  const e = failed[0].json.error;\n  throw new Error(failed.length + ' of ' + all.length + ' sends failed in \"' + $prevNode.name + '\": ' + String((e && e.message) || e).slice(0, 200));\n}\nreturn [];"
+      },
+      "id": "YOUR_GOOGLE_FILE_ID",
+      "name": "Fail if any send failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1388,
+        408
+      ]
+    }
+  ],
+  "connections": {
+    "6pm Daily": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Read Lead State",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Build Nudge State": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Write Nudge State",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Find Unpicked": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Post Nudge",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Nudge Test": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Read Lead State",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Post Nudge": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Build Nudge State",
+            "type": "main"
+          },
+          {
+            "node": "Fail if any send failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Lead State": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Find Unpicked",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {},
+  "tags": []
+}

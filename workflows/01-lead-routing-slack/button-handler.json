@@ -1,0 +1,2635 @@
+{
+  "name": "Lead Routing — Slack Button Handler",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "acme-leadbot-interactivity",
+        "options": {}
+      },
+      "id": "wh_int",
+      "name": "Slack Interactivity",
+      "position": [
+        0,
+        0
+      ],
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $json.body || {};\nlet p = {};\ntry { p = typeof body.payload === 'string' ? JSON.parse(body.payload) : (body.payload || {}); } catch(e) {}\nconst ptype = p.type || '';\nif (ptype === 'view_submission') {\n  const view = p.view || {};\n  let meta = {};\n  try { meta = JSON.parse(view.private_metadata || '{}'); } catch(e) {}\n  let comment = '';\n  try { const vals = view.state.values; for (const bId in vals) { for (const aId in vals[bId]) { const el = vals[bId][aId]; if (el && el.value != null) comment = String(el.value); } } } catch(e) {}\n  return [{ json: {\n    kind: 'submit', actionId: '',\n    disp: meta.disp || '',\n    leadEmail: meta.email || '',\n    channel: meta.channel || '',\n    btnMsgTs: meta.btnMsgTs || '',\n    threadTs: meta.threadTs || '',\n    clicker: (p.user ? p.user.id : '') || meta.clicker || '',\n    comment: comment,\n    keep: meta.keep || ''\n  } }];\n}\nconst a = (p.actions && p.actions[0]) || {};\nconst value = a.value || '';\nconst parts = value.split('|');\nreturn [{ json: {\n  kind: 'action',\n  actionId: a.action_id || '',\n  value: value,\n  leadEmail: parts[0] || '',\n  origAssignee: parts[1] || '',\n  clicker: p.user ? p.user.id : '',\n  clickerName: p.user ? (p.user.name || p.user.username || '') : '',\n  responseUrl: p.response_url || '',\n  channel: p.channel ? p.channel.id : '',\n  msgTs: p.message ? p.message.ts : '',\n  threadTs: p.message ? (p.message.thread_ts || p.message.ts) : '',\n  triggerId: p.trigger_id || '',\n  blocks: p.message ? (p.message.blocks || []) : [],\n  via: p.via === 'keyword' ? 'keyword' : '' // \"picked\" keyword (Called by Keyword): no button, so no response_url\n} }];"
+      },
+      "id": "code_parse",
+      "name": "Parse Click",
+      "position": [
+        224,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $json;\nif (j.kind === 'submit') return [];\nconst t = new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });\n// Pick this lead: the card is updated only for the FIRST picker (Pick Lock branch: Claim Pick -> First Picker?)\nif (j.actionId === 'lead_pick') return [];\nif (false) {\n  const clicker = j.clicker;\n  const blocks = (j.blocks || []).filter(b => b.type !== 'actions');\n  blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: 'Picked by <@' + clicker + '>  ·  ' + t + ' IST' }] });\n  return [{ json: { responseUrl: j.responseUrl, body: { replace_original: true, blocks } } }];\n}\nif (j.actionId === 'lead_spoke') {\n  const email = j.leadEmail; const clicker = j.clicker;\n  const blocks = (j.blocks || []).filter(b => b.type !== 'actions');\n  blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: '*Spoke to lead* — <@' + clicker + '>  ·  ' + t + ' IST' }] });\n  blocks.push({ type: 'actions', block_id: 'lead|' + email, elements: [\n    { type: 'button', style: 'primary', text: { type: 'plain_text', text: 'Interested', emoji: true }, action_id: 'lead_interested', value: email + '|' + clicker },\n    { type: 'button', style: 'danger', text: { type: 'plain_text', text: 'Not interested', emoji: true }, action_id: 'lead_not_interested', value: email + '|' + clicker }\n  ]});\n  return [{ json: { responseUrl: j.responseUrl, body: { replace_original: true, blocks } } }];\n}\nif (j.actionId === 'lead_no_answer') {\n  const blocks = (j.blocks || []).filter(b => b.type !== 'actions');\n  blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: '*No answer* — <@' + j.clicker + '> will retry  ·  ' + t + ' IST' }] });\n  return [{ json: { responseUrl: j.responseUrl, body: { replace_original: true, blocks } } }];\n}\nif (j.actionId === 'lead_take') {\n  const blocks = (j.blocks || []).filter(b => b.type !== 'actions');\n  blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: '*Reassigned to* <@' + j.clicker + '> — closing this. Please call ASAP.  ·  ' + t + ' IST' }] });\n  return [{ json: { responseUrl: j.responseUrl, body: { replace_original: true, blocks } } }];\n}\nreturn [];"
+      },
+      "id": "code_build",
+      "name": "Build Update",
+      "position": [
+        448,
+        0
+      ],
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.responseUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "http_resp",
+      "name": "Update Message",
+      "position": [
+        672,
+        0
+      ],
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $json;\nif (j.actionId !== 'lead_spoke' && j.actionId !== 'lead_no_answer') return [];\nconst status = j.actionId === 'lead_spoke' ? 'SPOKE' : 'NO_ANSWER';\nreturn [{ json: { Email: j.leadEmail, Status: status, LastUpdated: new Date().toISOString() } }];"
+      },
+      "id": "build_outcome",
+      "name": "Build Outcome State",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead State"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "Email"
+          ],
+          "schema": [
+            {
+              "id": "Email",
+              "displayName": "Email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Name",
+              "displayName": "Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Phone",
+              "displayName": "Phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssigneeSlack",
+              "displayName": "AssigneeSlack",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssigneeName",
+              "displayName": "AssigneeName",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssignedAt",
+              "displayName": "AssignedAt",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "SlackTS",
+              "displayName": "SlackTS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Channel",
+              "displayName": "Channel",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "EscalationTS",
+              "displayName": "EscalationTS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Attempts",
+              "displayName": "Attempts",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "LastUpdated",
+              "displayName": "LastUpdated",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "row_number",
+              "displayName": "row_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "readOnly": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "write_outcome",
+      "name": "Write Outcome State",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        672,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.actionId }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "lead_take",
+              "id": "condition-1788543898889-awn4srb9e"
+            }
+          ],
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          }
+        },
+        "options": {}
+      },
+      "id": "is_take",
+      "name": "Is Take?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead State"
+        },
+        "options": {}
+      },
+      "id": "read_state_all",
+      "name": "Read State All",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        672,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "const p = $('Parse Click').first().json;\nconst email = p.leadEmail;\nconst clicker = p.clicker;\nconst rows = $input.all().map(i=>i.json);\nconst row = rows.find(r => String(r.Email).toLowerCase() === String(email).toLowerCase()) || {};\nconst name = row.Name || '—'; const phone = row.Phone || '—';\nconst blocks=[\n {type:'section',text:{type:'mrkdwn',text:'*Lead reassigned — please ring* <@'+clicker+'>\\n\\n*Name:* '+name+'\\n*Email:* '+email+'\\n*Phone:* '+phone}},\n {type:'context',elements:[{type:'mrkdwn',text:'Grabbed via escalation'}]},\n {type:'actions',block_id:'lead|'+email,elements:[\n   {type:'button',style:'primary',text:{type:'plain_text',text:'Spoke to lead',emoji:true},action_id:'lead_spoke',value:email+'|'+clicker},\n   {type:'button',text:{type:'plain_text',text:'No answer',emoji:true},action_id:'lead_no_answer',value:email+'|'+clicker}\n ]}\n];\nreturn [{json:{slackBlocksStr:JSON.stringify({blocks})}}];"
+      },
+      "id": "build_newcard",
+      "name": "Build New Card",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "C_CHANNEL_ID"
+        },
+        "messageType": "block",
+        "blocksUi": "={{ $json.slackBlocksStr }}",
+        "text": "Lead reassigned",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "id": "post_newcard",
+      "name": "Post New Card",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        1104,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const p = $('Parse Click').first().json;\nconst slack = $json;\nconst ts = (slack.message&&slack.message.ts)||slack.message_timestamp||'';\nconst now = new Date().toISOString();\nreturn [{json:{Email:p.leadEmail, AssigneeSlack:p.clicker, AssigneeName:(p.clickerName||p.clicker), AssignedAt:now, Status:'ASSIGNED', SlackTS:String(ts), EscalationTS:'', LastUpdated:now}}];"
+      },
+      "id": "build_reassign",
+      "name": "Build Reassign State",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1328,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead State"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "Email"
+          ],
+          "schema": [
+            {
+              "id": "Email",
+              "displayName": "Email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Name",
+              "displayName": "Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Phone",
+              "displayName": "Phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssigneeSlack",
+              "displayName": "AssigneeSlack",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssigneeName",
+              "displayName": "AssigneeName",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssignedAt",
+              "displayName": "AssignedAt",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "SlackTS",
+              "displayName": "SlackTS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Channel",
+              "displayName": "Channel",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "EscalationTS",
+              "displayName": "EscalationTS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Attempts",
+              "displayName": "Attempts",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "LastUpdated",
+              "displayName": "LastUpdated",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "row_number",
+              "displayName": "row_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "readOnly": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "write_reassign",
+      "name": "Write Reassign State",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1552,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "cond-pick-1",
+              "leftValue": "={{ $json.actionId }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "lead_pick"
+            }
+          ],
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          }
+        },
+        "options": {}
+      },
+      "id": "is_pick",
+      "name": "Is Pick?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.channel }}"
+        },
+        "messageType": "block",
+        "blocksUi": "={{ $json.slackBlocksStr }}",
+        "text": "Lead picked",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "thread_ts": {
+            "replyValues": {
+              "thread_ts": "={{ $json.thread_ts }}"
+            }
+          }
+        }
+      },
+      "id": "post_pick_thread",
+      "name": "Post Pick Thread",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        672,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const p = $('Parse Click').first().json;\nconst now = new Date().toISOString();\nreturn [{ json: { Email: p.leadEmail, AssigneeSlack: p.clicker, AssigneeName: (p.clickerName||p.clicker), AssignedAt: now, Status: 'ASSIGNED', LastUpdated: now } }];"
+      },
+      "id": "build_pick",
+      "name": "Build Pick State",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead State"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "Email"
+          ],
+          "schema": [
+            {
+              "id": "Email",
+              "displayName": "Email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Name",
+              "displayName": "Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Phone",
+              "displayName": "Phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssigneeSlack",
+              "displayName": "AssigneeSlack",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssigneeName",
+              "displayName": "AssigneeName",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssignedAt",
+              "displayName": "AssignedAt",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "SlackTS",
+              "displayName": "SlackTS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Channel",
+              "displayName": "Channel",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "EscalationTS",
+              "displayName": "EscalationTS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Attempts",
+              "displayName": "Attempts",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "LastUpdated",
+              "displayName": "LastUpdated",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "row_number",
+              "displayName": "row_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "readOnly": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "write_pick",
+      "name": "Write Pick State",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1104,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const p = $json;\nconst nowE = Date.now()/1000;\nconst postedE = parseFloat(p.msgTs)||nowE;\nconst secs = Math.max(0, Math.round(nowE - postedE));\nconst trophy = secs < 60;\nconst mm = Math.floor(secs/60), ss = secs%60;\nconst fmt = mm>0 ? (mm+'m '+ss+'s') : (ss+'s');\n// Card 168: a pick on a WhatsApp card that has a matched form card: Spoke / No answer update the form's Lead State row\nconst email = (String(p.leadEmail || '').indexOf('wa:') === 0 && p.partner && p.partner.email && !p.partner.isWa) ? p.partner.email : p.leadEmail, clicker = p.clicker;\nconst head = (trophy?'🏆 ':'') + '<@'+clicker+'> picked this lead' + (p.via === 'keyword' ? ' (typed `picked`)' : '') + ' · grabbed in '+fmt;\nconst blocks=[\n {type:'section',text:{type:'mrkdwn',text:head}},\n {type:'actions',block_id:'lead|'+email,elements:[\n   {type:'button',style:'primary',text:{type:'plain_text',text:'Spoke to lead',emoji:true},action_id:'lead_spoke',value:email+'|'+clicker},\n   {type:'button',text:{type:'plain_text',text:'No answer',emoji:true},action_id:'lead_no_answer',value:email+'|'+clicker}\n ]}\n];\nreturn [{json:{channel:p.channel, thread_ts:String(p.msgTs), slackBlocksStr:JSON.stringify({blocks})}}];"
+      },
+      "id": "build_pick_thread",
+      "name": "Build Pick Thread",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        528,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "or",
+          "conditions": [
+            {
+              "id": "c-int",
+              "leftValue": "={{ $json.actionId }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "lead_interested"
+            },
+            {
+              "id": "c-notint",
+              "leftValue": "={{ $json.actionId }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "lead_not_interested"
+            }
+          ],
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          }
+        },
+        "options": {}
+      },
+      "id": "is_modal",
+      "name": "Is Modal?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        848
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $json;\nconst disp = j.actionId === 'lead_interested' ? 'INTERESTED' : 'NOT_INTERESTED';\nconst label = disp === 'INTERESTED' ? 'Interested' : 'Not interested';\nconst keep = JSON.stringify((j.blocks || []).filter(function(b){ return b && b.type !== 'actions'; }));\nconst meta = { email: j.leadEmail, disp, channel: j.channel, btnMsgTs: j.msgTs, threadTs: j.threadTs, clicker: j.clicker, keep };\nconst view = {\n  type: 'modal', callback_id: 'close_lead', private_metadata: JSON.stringify(meta),\n  title: { type: 'plain_text', text: label },\n  submit: { type: 'plain_text', text: 'Close lead' },\n  close: { type: 'plain_text', text: 'Cancel' },\n  blocks: [ { type: 'input', block_id: 'cmt', label: { type: 'plain_text', text: 'Closing comments' }, element: { type: 'plain_text_input', action_id: 'cmt_input', multiline: true, min_length: 1 } } ]\n};\nreturn [{ json: { body: { trigger_id: j.triggerId, view } } }];"
+      },
+      "id": "build_modal",
+      "name": "Build Modal",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        848
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/views.open",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json; charset=utf-8"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "open_modal",
+      "name": "Open Modal",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        848
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c-sub",
+              "leftValue": "={{ $json.kind }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "submit"
+            }
+          ],
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          }
+        },
+        "options": {}
+      },
+      "id": "is_submit",
+      "name": "Is Submit?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        1040
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $json;\nconst disp = j.disp === 'INTERESTED' ? 'INTERESTED' : 'NOT_INTERESTED';\nconst label = disp === 'INTERESTED' ? 'interested' : 'not interested';\nconst t = new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });\nconst comment = j.comment || '';\nconst replyText = '*Lead ' + label + '* — closing this thread.\\n\\nComments from <@' + j.clicker + '>: ' + comment;\nconst updateText = ':lock: Closed — ' + label + ' by <@' + j.clicker + '>  ·  ' + t + ' IST';\nlet keepBlocks = [];\ntry { keepBlocks = JSON.parse(j.keep || '[]'); } catch(e) { keepBlocks = []; }\nif (!Array.isArray(keepBlocks)) keepBlocks = [];\nconst updateBlocks = keepBlocks.concat([{ type: 'context', elements: [{ type: 'mrkdwn', text: updateText }] }]);\nconst now = new Date().toISOString();\nreturn [{ json: { channel: j.channel, threadTs: j.threadTs, btnMsgTs: j.btnMsgTs, replyText, updateText, updateBlocks, Email: j.leadEmail, Status: disp, LastUpdated: now } }];"
+      },
+      "id": "build_close",
+      "name": "Build Close",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        1040
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.channel }}"
+        },
+        "text": "={{ $json.replyText }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false,
+          "thread_ts": {
+            "replyValues": {
+              "thread_ts": "={{ $json.threadTs }}"
+            }
+          }
+        }
+      },
+      "id": "post_close",
+      "name": "Post Close Reply",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        880,
+        1040
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.update",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json; charset=utf-8"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $('Build Close').first().json.channel, ts: $('Build Close').first().json.btnMsgTs, text: $('Build Close').first().json.updateText, blocks: $('Build Close').first().json.updateBlocks }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "update_btns",
+      "name": "Update Buttons Msg",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1104,
+        1040
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $('Build Close').first().json;\nreturn [{ json: { Email: b.Email, Status: b.Status, LastUpdated: b.LastUpdated } }];"
+      },
+      "id": "close_row",
+      "name": "Close Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1328,
+        1040
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead State"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "Email"
+          ],
+          "schema": [
+            {
+              "id": "Email",
+              "displayName": "Email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Name",
+              "displayName": "Name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Phone",
+              "displayName": "Phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssigneeSlack",
+              "displayName": "AssigneeSlack",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssigneeName",
+              "displayName": "AssigneeName",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "AssignedAt",
+              "displayName": "AssignedAt",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "SlackTS",
+              "displayName": "SlackTS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Channel",
+              "displayName": "Channel",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "EscalationTS",
+              "displayName": "EscalationTS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Attempts",
+              "displayName": "Attempts",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "LastUpdated",
+              "displayName": "LastUpdated",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "row_number",
+              "displayName": "row_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "readOnly": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "write_close",
+      "name": "Write Close State",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1552,
+        1040
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Geo WA: hand Start Follow-up clicks (action ids starting with wa_) to \"Geo WA — WhatsApp Follow-up\". Every other button is untouched.\nreturn $input.all().filter(i => i.json && i.json.kind === 'action' && String(i.json.actionId || '').startsWith('wa_'));\n"
+      },
+      "id": "geo_wa_btn_filter",
+      "name": "Geo WA Button?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        1248
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "workflowInputs": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [],
+          "value": {}
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "geo_wa_btn_run",
+      "name": "Run Geo WA Follow-up",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        672,
+        1248
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "columns": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true,
+          "mappingMode": "defineBelow",
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "lead_key",
+              "id": "lead_key",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "clicker",
+              "id": "clicker",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "clicker_name",
+              "id": "clicker_name",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "value": {
+            "clicker": "={{ $json.clicker }}",
+            "clicker_name": "={{ $json.clickerName }}",
+            "lead_key": "={{ $json.msgTs + '|' + $json.leadEmail }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "pick_claim",
+      "name": "Claim Pick",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1104,
+        912
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "lead_key",
+              "keyValue": "={{ $('Parse Click').first().json.msgTs + '|' + $('Parse Click').first().json.leadEmail }}"
+            },
+            {
+              "keyName": "lead_key",
+              "keyValue": "={{ $('Partner Info').first().json.partnerKey }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "pick_read_claims",
+      "name": "Read Claims",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1328,
+        912
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// The first person to pick EITHER linked card owns the lead (card 168). Later clicks, on either card, are turned away.\nconst p = $('Partner Info').first().json;\nconst rows = $input.all().map(i => i.json || {}).filter(r => r.clicker && r.id !== undefined);\nrows.sort((a, b) => Number(a.id) - Number(b.id));\nlet owner = rows.length ? String(rows[0].clicker) : String(p.clicker);\nif (p.partner && p.partner.pickedBy) owner = p.partner.pickedBy; // linked card was picked before card 168 went live (no lock row for it)\nreturn [{ json: Object.assign({}, p, { isWinner: owner === String(p.clicker), owner }) }];"
+      },
+      "id": "pick_first",
+      "name": "First Picker?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1552,
+        912
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "win",
+              "leftValue": "={{ $json.isWinner }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "version": 3,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          }
+        },
+        "options": {}
+      },
+      "id": "pick_is_winner",
+      "name": "Is First Picker?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1760,
+        912
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const j = $json;\nconst t = new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });\nconst blocks = (j.blocks || []).filter(b => b.type !== 'actions');\nblocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: 'Picked by <@' + j.clicker + '>  ·  ' + t + ' IST' }] });\n// \"picked\" keyword: there is no response_url, so the card is updated with chat.update (Update Card (keyword))\nif (j.via === 'keyword') return [{ json: { kw: true, body: { channel: j.channel, ts: String(j.msgTs), blocks } } }];\nreturn [{ json: { responseUrl: j.responseUrl, body: { replace_original: true, blocks } } }];"
+      },
+      "id": "pick_build_card",
+      "name": "Build Pick Card",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1984,
+        832
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.responseUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ response_type: 'ephemeral', replace_original: false, text: '<@' + $json.owner + '> picked this lead just before you, so it is theirs. Please pick another lead.' }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "pick_tell_late",
+      "name": "Tell Late Picker",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1984,
+        1008
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Send now / Cancel on a held or queued reply (action ids starting with rq_) go to \"WhatsApp Intake — Slack Reply Out (Half B)\". Every other button is untouched.\nreturn $input.all().filter(i => i.json && i.json.kind === 'action' && String(i.json.actionId || '').startsWith('rq_'));\n"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Reply Button?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        1440
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "workflowInputs": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [],
+          "value": {}
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Run Reply Out",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        672,
+        1440
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "kw_trigger",
+      "name": "Called by Keyword",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        1312
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://slack.com/api/conversations.history",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "channel",
+              "value": "={{ $json.channel }}"
+            },
+            {
+              "name": "latest",
+              "value": "={{ $json.threadTs }}"
+            },
+            {
+              "name": "inclusive",
+              "value": "true"
+            },
+            {
+              "name": "limit",
+              "value": "1"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "kw_read_card",
+      "name": "Keyword Read Card",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        224,
+        1312
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "https://slack.com/api/users.info",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "user",
+              "value": "={{ $('Called by Keyword').first().json.clicker }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "kw_read_user",
+      "name": "Keyword Read User",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        448,
+        1312
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// \"picked\" keyword (1 Nov, the team): typing `picked` alone in a lead thread = pressing Pick this lead, by the person who typed it.\n// The press is rebuilt as a Slack button payload and sent through Parse Click, so the normal Pick branch does everything\n// (pick lock, Picked by line, \"picked this lead\" post, Lead State owner). It never takes a lead from someone who already has it.\nconst k = $('Called by Keyword').first().json;\nconst clicker = String(k.clicker || ''), channel = String(k.channel || ''), ts = String(k.threadTs || '');\nif (!clicker || !channel || !ts) return [];\nlet root = null;\ntry { const r = $('Keyword Read Card').first().json || {}; const m = (r.messages || [])[0]; if (r.ok === true && m && String(m.ts) === ts) root = m; } catch (e) { root = null; }\nlet uname = '';\ntry { const u = $('Keyword Read User').first().json || {}; if (u.ok === true) uname = String((u.user || {}).name || ''); } catch (e) { uname = ''; }\nconst tell = text => [{ json: { route: 'tell', channel: channel, thread_ts: ts, text: '<@' + clicker + '> typed `picked`: ' + text } }];\nif (!root) return tell(\"I couldn't read this lead's card, so nothing changed. Please press *Pick this lead* on the card.\");\nconst blocks = root.blocks || [];\nlet btn = null;\nfor (const b of blocks) if (b && b.type === 'actions') for (const e of (b.elements || [])) if (e && e.action_id === 'lead_pick') btn = e;\nif (!btn) {\n  const tx = blocks.filter(b => b && b.type === 'context').map(b => (b.elements || []).map(e => String((e && e.text) || '')).join(' ')).join('\\n');\n  const pm = /Picked by <@(\\w+)>/.exec(tx);\n  if (pm && pm[1] === clicker) return tell('this lead is already yours. Nothing changed.');\n  if (pm) return tell('this lead is already picked by <@' + pm[1] + '>, so nothing changed.');\n  return tell('this card has no *Pick this lead* button, so there is nothing to pick. Nothing changed.');\n}\nconst payload = { type: 'block_actions', via: 'keyword', user: { id: clicker, name: uname }, channel: { id: channel },\n  message: { ts: ts, thread_ts: String(root.thread_ts || ts), blocks: blocks }, actions: [{ action_id: 'lead_pick', value: String(btn.value || '') }],\n  response_url: '', trigger_id: '' };\nreturn [{ json: { route: 'pick', body: { payload: payload } } }];\n"
+      },
+      "id": "kw_decide",
+      "name": "Keyword Pick Decide",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        1312
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "kwp",
+              "leftValue": "={{ $json.route }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "pick"
+            }
+          ],
+          "options": {
+            "version": 3,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          }
+        },
+        "options": {}
+      },
+      "id": "kw_is_pick",
+      "name": "Keyword Pick?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        896,
+        1312
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $json.channel, thread_ts: $json.thread_ts, text: $json.text }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "kw_tell",
+      "name": "Tell Keyword Poster",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1120,
+        1408
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "kw_card_qc",
+              "leftValue": "={{ $json.kw === true }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "version": 3,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          }
+        },
+        "options": {}
+      },
+      "id": "kw_card_q",
+      "name": "Keyword Card?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2208,
+        832
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.update",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "kw_update_card",
+      "name": "Update Card (keyword)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2432,
+        768
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "kw_late_qc",
+              "leftValue": "={{ $json.via === 'keyword' }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "version": 3,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          }
+        },
+        "options": {}
+      },
+      "id": "kw_late_q",
+      "name": "Keyword Late?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1984,
+        1104
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $json.channel, thread_ts: String($json.msgTs), text: '<@' + $json.clicker + '> typed `picked`: this lead is already picked by <@' + $json.owner + '>, so nothing changed.' }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "kw_tell_late",
+      "name": "Tell Late Picker (keyword)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2208,
+        1168
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "thread_ts",
+              "keyValue": "={{ String($json.msgTs || 'none') }}"
+            },
+            {
+              "keyName": "alert_ts",
+              "keyValue": "={{ String($json.msgTs || 'none') }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "c168_find_partner",
+      "name": "Find Partner",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        608,
+        768
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Card 168 (16 Nov): a WhatsApp card and its matched form card (geo_wa_state thread_ts + alert_ts, written when the\n// Opener posts \"Form lead matched\") are one lead. Find the other card of the one that was picked.\nconst p = $('Parse Click').first().json;\nconst me = String(p.msgTs || '');\nlet partnerTs = '';\nfor (const i of $('Find Partner').all()) {\n  const r = i.json || {}; const t = String(r.thread_ts || ''), a = String(r.alert_ts || '');\n  if (!t || !a || t === a || String(r.thread_source) !== 'funnel') continue;\n  if (r.channel && String(r.channel) !== String(p.channel)) continue;\n  if (t === me) { partnerTs = a; break; }\n  if (a === me) { partnerTs = t; break; }\n}\nreturn [{ json: Object.assign({}, p, { partnerTs }) }];"
+      },
+      "id": "c168_partner_decide",
+      "name": "Partner Decide",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        768,
+        768
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://slack.com/api/conversations.history",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "channel",
+              "value": "={{ $json.channel }}"
+            },
+            {
+              "name": "latest",
+              "value": "={{ $json.partnerTs || $json.msgTs }}"
+            },
+            {
+              "name": "inclusive",
+              "value": "true"
+            },
+            {
+              "name": "limit",
+              "value": "1"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "c168_read_partner",
+      "name": "Read Partner Card",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        928,
+        768
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Card 168: read the linked card's own Pick button (its value is the lock key / Lead State email) and any Picked by line.\nconst p = $('Partner Decide').first().json;\nlet partner = null;\nif (p.partnerTs) {\n  try {\n    const r = $('Read Partner Card').first().json || {}; const m = (r.messages || [])[0];\n    if (r.ok === true && m && String(m.ts) === p.partnerTs) {\n      const blocks = m.blocks || []; let btn = null;\n      for (const b of blocks) if (b && b.type === 'actions') for (const e of (b.elements || [])) if (e && e.action_id === 'lead_pick') btn = e;\n      const ctx = blocks.filter(b => b && b.type === 'context').map(b => (b.elements || []).map(e => String((e && e.text) || '')).join(' ')).join('\\n');\n      const pm = /Picked by <@(\\w+)>/.exec(ctx);\n      const value = btn ? String(btn.value || '') : '';\n      partner = { ts: p.partnerTs, blocks, value, email: value.split('|')[0], pickedBy: pm ? pm[1] : '', isWa: value.indexOf('wa:') === 0 };\n    }\n  } catch (e) { partner = null; }\n}\nreturn [{ json: Object.assign({}, p, { partner, partnerKey: partner && partner.value ? partner.ts + '|' + partner.email : 'none' }) }];"
+      },
+      "id": "c168_partner_info",
+      "name": "Partner Info",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1008,
+        912
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Card 168: put the same pick on the linked card: lock row, Picked by line (buttons removed), a quiet note, Lead State owner.\nconst j = $json; const P = j.partner;\nif (!P || !P.value) return []; // no linked card, or it has no Pick button any more\nconst t = new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });\nconst where = P.isWa ? 'form card' : 'WhatsApp thread'; // where the pick happened\nconst link = 'https://Acme-workspace.slack.com/archives/' + j.channel + '/p' + String(j.msgTs).replace('.', '');\nconst blocks = (P.blocks || []).filter(b => b.type !== 'actions');\nblocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: 'Picked by <@' + j.clicker + '>  ·  ' + t + ' IST  ·  picked in the <' + link + '|' + where + '>' }] });\nconst now = new Date().toISOString();\nreturn [{ json: {\n  channel: j.channel, partnerTs: P.ts, isWa: P.isWa, clicker: j.clicker, clickerName: j.clickerName || j.clicker,\n  lockKey: P.ts + '|' + P.email,\n  update: { channel: j.channel, ts: P.ts, blocks },\n  note: '<@' + j.clicker + '> picked this lead in the <' + link + '|' + where + '>, so this thread is theirs too.',\n  state: { Email: P.email, AssigneeSlack: j.clicker, AssigneeName: j.clickerName || j.clicker, AssignedAt: now, Status: 'ASSIGNED', LastUpdated: now }\n} }];"
+      },
+      "id": "c168_mirror",
+      "name": "Mirror Pick",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1984,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "columns": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true,
+          "mappingMode": "defineBelow",
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "lead_key",
+              "id": "lead_key",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "clicker",
+              "id": "clicker",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "display": true,
+              "displayName": "clicker_name",
+              "id": "clicker_name",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "value": {
+            "clicker": "={{ $json.clicker }}",
+            "clicker_name": "={{ $json.clickerName }}",
+            "lead_key": "={{ $json.lockKey }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "c168_mirror_claim",
+      "name": "Mirror Claim",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2208,
+        464
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.update",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.update) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "c168_mirror_update",
+      "name": "Mirror Update Card",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2208,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ channel: $json.channel, thread_ts: $json.partnerTs, text: $json.note }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "c168_mirror_note",
+      "name": "Mirror Note",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2208,
+        672
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c168_isform",
+              "leftValue": "={{ $json.isWa }}",
+              "operator": {
+                "operation": "false",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "version": 3,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          }
+        },
+        "options": {}
+      },
+      "id": "c168_mirror_isform",
+      "name": "Mirror Is Form?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2208,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Card 168: the form card's Lead State row gets the owner, so the 15-min alarm and the 9 PM Unpicked list skip it.\nreturn $input.all().map(i => ({ json: i.json.state }));"
+      },
+      "id": "c168_build_mstate",
+      "name": "Build Mirror State",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2432,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_FILE_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Lead State"
+        },
+        "columns": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false,
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [
+            "Email"
+          ],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Email",
+              "id": "Email",
+              "removed": false,
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "AssigneeSlack",
+              "id": "AssigneeSlack",
+              "removed": false,
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "AssigneeName",
+              "id": "AssigneeName",
+              "removed": false,
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "AssignedAt",
+              "id": "AssignedAt",
+              "removed": false,
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "Status",
+              "id": "Status",
+              "removed": false,
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "LastUpdated",
+              "id": "LastUpdated",
+              "removed": false,
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "value": {}
+        },
+        "options": {}
+      },
+      "id": "c168_write_mstate",
+      "name": "Mirror Lead State",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2640,
+        368
+      ],
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// card 162: hand 'Claim this call' clicks (action id cr_claim) to \"Acme — Call Requests\". Every other button is untouched.\nreturn $input.all().filter(i => i.json && i.json.kind === 'action' && i.json.actionId === 'cr_claim');"
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Call Button?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        1440
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_N8N_ID"
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "Run Call Requests",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        672,
+        1440
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000000",
+      "name": "README",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -480
+      ],
+      "parameters": {
+        "content": "## DD Lead Bot — Button Handler\nHandles every button click and modal in the lead threads in Slack (Pick, Close, Not interested, keyword replies like `picked`), updates the lead card and the sheet, and tells the clicker what happened.",
+        "height": 200,
+        "width": 520
+      }
+    }
+  ],
+  "connections": {
+    "Build Update": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Update Message",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Parse Click": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Build Update",
+            "type": "main"
+          },
+          {
+            "node": "Build Outcome State",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Is Take?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Is Pick?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Is Modal?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Is Submit?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Geo WA Button?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Reply Button?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Call Button?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Interactivity": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Parse Click",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Build Outcome State": {
+      "main": [
+        [
+          {
+            "node": "Write Outcome State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Take?": {
+      "main": [
+        [
+          {
+            "node": "Read State All",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read State All": {
+      "main": [
+        [
+          {
+            "node": "Build New Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build New Card": {
+      "main": [
+        [
+          {
+            "node": "Post New Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post New Card": {
+      "main": [
+        [
+          {
+            "node": "Build Reassign State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Reassign State": {
+      "main": [
+        [
+          {
+            "node": "Write Reassign State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Pick Thread": {
+      "main": [
+        [
+          {
+            "node": "Build Pick State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Pick State": {
+      "main": [
+        [
+          {
+            "node": "Write Pick State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Pick Thread": {
+      "main": [
+        [
+          {
+            "node": "Post Pick Thread",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Modal?": {
+      "main": [
+        [
+          {
+            "node": "Build Modal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Modal": {
+      "main": [
+        [
+          {
+            "node": "Open Modal",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Submit?": {
+      "main": [
+        [
+          {
+            "node": "Build Close",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Close": {
+      "main": [
+        [
+          {
+            "node": "Post Close Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Close Reply": {
+      "main": [
+        [
+          {
+            "node": "Update Buttons Msg",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Buttons Msg": {
+      "main": [
+        [
+          {
+            "node": "Close Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Close Row": {
+      "main": [
+        [
+          {
+            "node": "Write Close State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Geo WA Button?": {
+      "main": [
+        [
+          {
+            "node": "Run Geo WA Follow-up",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Pick": {
+      "main": [
+        [
+          {
+            "node": "Read Claims",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Claims": {
+      "main": [
+        [
+          {
+            "node": "First Picker?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First Picker?": {
+      "main": [
+        [
+          {
+            "node": "Is First Picker?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is First Picker?": {
+      "main": [
+        [
+          {
+            "node": "Build Pick Thread",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build Pick Card",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Mirror Pick",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Keyword Late?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply Button?": {
+      "main": [
+        [
+          {
+            "node": "Run Reply Out",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Called by Keyword": {
+      "main": [
+        [
+          {
+            "node": "Keyword Read Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keyword Read Card": {
+      "main": [
+        [
+          {
+            "node": "Keyword Read User",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keyword Read User": {
+      "main": [
+        [
+          {
+            "node": "Keyword Pick Decide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keyword Pick Decide": {
+      "main": [
+        [
+          {
+            "node": "Keyword Pick?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keyword Pick?": {
+      "main": [
+        [
+          {
+            "node": "Parse Click",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tell Keyword Poster",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Pick Card": {
+      "main": [
+        [
+          {
+            "node": "Keyword Card?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keyword Card?": {
+      "main": [
+        [
+          {
+            "node": "Update Card (keyword)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keyword Late?": {
+      "main": [
+        [
+          {
+            "node": "Tell Late Picker (keyword)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tell Late Picker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Pick?": {
+      "main": [
+        [
+          {
+            "node": "Find Partner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Partner": {
+      "main": [
+        [
+          {
+            "node": "Partner Decide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Partner Decide": {
+      "main": [
+        [
+          {
+            "node": "Read Partner Card",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Partner Card": {
+      "main": [
+        [
+          {
+            "node": "Partner Info",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Partner Info": {
+      "main": [
+        [
+          {
+            "node": "Claim Pick",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mirror Pick": {
+      "main": [
+        [
+          {
+            "node": "Mirror Claim",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Mirror Update Card",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Mirror Note",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Mirror Is Form?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mirror Is Form?": {
+      "main": [
+        [
+          {
+            "node": "Build Mirror State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Mirror State": {
+      "main": [
+        [
+          {
+            "node": "Mirror Lead State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Button?": {
+      "main": [
+        [
+          {
+            "node": "Run Call Requests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {},
+  "tags": []
+}
